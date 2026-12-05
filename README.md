@@ -22,6 +22,23 @@ Larium splits the job: the LLM understands Georgian and chooses products; plain 
 moves. A prompt injection or a model mistake can make the agent ask for a wrong purchase, but it cannot make
 control pay for it.
 
+## Screenshots
+
+Shops, products, prices and delivery dates are made up.
+
+The parent asks in Georgian for buckwheat and blood pressure pills. The buckwheat is bought, the prescription
+medicine is refused.
+
+![Parent's shop page with the chat](docs/screenshots/parent.png)
+
+A purchase above the limit waits for the child, with every firewall check listed.
+
+![Child's panel with a pending purchase and the firewall report](docs/screenshots/child-confirm.png)
+
+A "not delivered" dispute with its case file. The child approves or declines the refund.
+
+![Child's panel with an open dispute](docs/screenshots/child-dispute.png)
+
 ## Architecture
 
 ```mermaid
