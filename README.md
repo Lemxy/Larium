@@ -47,7 +47,7 @@ flowchart LR
 | `control/` | 4003 | Holds the mandate, decides `paying` / `needs_confirmation` / `rejected`, starts payments, refunds, audit log. |
 | `payment/` | 4004 | Transfers through TBC BIS sandbox, idempotency, status polling, refunds. |
 | `shops/` | 4001 | Three fictional shops (two markets, one pharmacy) from `shops/catalog.json`, orders, out-of-stock callback. |
-| `web/` | 3000 | Parent's chat at `/`, child's panel at `/child` (mandate, confirm, purchases, audit log). Holds `OWNER_TOKEN` server-side. |
+| `web/` | 3000 | Parent's shop page with price tags, cart and chat at `/`, child's panel at `/child` (mandate, confirm, purchases, audit log). Holds `OWNER_TOKEN` server-side. |
 
 The API between parts is in [API.md](API.md).
 
@@ -222,7 +222,7 @@ cp .env.example .env
 
 The agent's signing key is created on the first start in `agent/agent-key.pem` (git-ignored; `AGENT_KEY_FILE`
 changes the path). Fill `.env`: `TBC_BASE_URL=https://test-api.tbcbank.ge`, the app's Key and Secret as `TBC_CLIENT_ID` and
-`TBC_CLIENT_SECRET`, `GROQ_API_KEY`, four different random strings for `OWNER_TOKEN`, `AGENT_TOKEN`,
+`TBC_CLIENT_SECRET`, `GROQ_API_KEY` (optionally backups `GROQ_API_KEY_2`, `GROQ_API_KEY_3` and so on, used in turn when a key hits a Groq limit), four different random strings for `OWNER_TOKEN`, `AGENT_TOKEN`,
 `SHOP_TOKEN`, `INTERNAL_TOKEN`, a `CHILD_PASSWORD` for the child's panel, and optionally `DEMO_DECLINE_AMOUNT=1313`
 (the price of sugar in the mock shop).
 
