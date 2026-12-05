@@ -94,13 +94,14 @@ export function createWeb({ agentUrl, controlUrl, ownerToken, childPassword }: O
       // Дальше только ребёнок.
       if (!isChild(req)) throw new HttpError(401, 'login_required');
       if (req.method === 'GET' && path === '/api/session') return void json(200, { ok: true });
+      if (req.method === 'GET' && path === '/api/agent-key') return void await forward(`${agentUrl}/key`, 'GET');
       if (req.method === 'GET' && ['/api/mandate', '/api/purchases', '/api/events'].includes(path)) {
         return void await forward(`${controlUrl}${path.slice(4)}${url.search}`, 'GET', undefined, ownerToken);
       }
       if (req.method === 'PUT' && path === '/api/mandate') return void await forward(`${controlUrl}/mandate`, 'PUT', await readBody(req), ownerToken);
       const decide = path.match(/^\/api\/purchases\/([^/]+)\/(confirm|reject)$/);
       if (req.method === 'POST' && decide && ID.test(decide[1])) {
-        return void await forward(`${controlUrl}/purchases/${decide[1]}/${decide[2]}`, 'POST', '{}', ownerToken);
+        return void await forward(`${controlUrl}/purchases/${decide[1]}/${decide[2]}`, 'POST', await readBody(req), ownerToken);
       }
       throw new HttpError(404, 'not_found');
     } catch (e) {

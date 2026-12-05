@@ -32,6 +32,7 @@
       <p class="meter-of">ბიუჯეტიდან <span id="budget-of">0.00</span> ₾</p>
       <div class="meter-bar"><div id="meter-fill"></div></div>
     </div>
+    <p id="device-note" class="error" hidden>ეს მოწყობილობა არ არის რეგისტრირებული: აქედან ვერც მანდატს შეცვლით, ვერც გადახდას დაადასტურებთ.</p>
     <form id="mandate-form" class="mandate-form">
       <label>თვიური ბიუჯეტი, ₾ <input name="budget" type="number" min="0.01" step="0.01" required></label>
       <label>ერთი შესყიდვის ლიმიტი, ₾ <input name="perPurchaseLimit" type="number" min="0.01" step="0.01" required></label>
@@ -45,7 +46,7 @@
       </fieldset>
       <label>მოქმედებს ამ დღემდე <input name="validUntil" type="date" required></label>
       <button type="submit">შენახვა</button>
-      <p class="note">ახალი მანდატი ხარჯს ნულიდან იწყებს.</p>
+      <p class="note">ახალი მანდატი ხარჯს ნულიდან იწყებს. მანდატსა და დადასტურებას ხელს აწერს ამ მოწყობილობის გასაღები.</p>
       <p id="mandate-msg" class="error" role="status"></p>
     </form>
   </section>

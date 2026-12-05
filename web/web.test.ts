@@ -46,12 +46,15 @@ test('после входа запросы идут в control с токеном
     const sid = cookie.split(';')[0];
     const res = await call('/api/events?after=3', { headers: { cookie: sid } });
     assert.doesNotMatch(await res.text(), /owner-secret/);
-    await call('/api/purchases/p-1/confirm', json('POST', {}, sid));
+    await call('/api/purchases/p-1/confirm', json('POST', { confirmation: 'x.y.z' }, sid));
     await call('/api/mandate', json('PUT', { budget: 1 }, sid));
+    await call('/api/agent-key', { headers: { cookie: sid } });
+    assert.equal((await call('/api/agent-key')).status, 401);
     assert.deepEqual(seen.map((s) => [s.method, s.url, s.auth]), [
       ['GET', '/events?after=3', 'Bearer owner-secret'],
       ['POST', '/purchases/p-1/confirm', 'Bearer owner-secret'],
       ['PUT', '/mandate', 'Bearer owner-secret'],
+      ['GET', '/key', undefined],
     ]);
   } finally { close(); }
 });

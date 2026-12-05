@@ -11,14 +11,17 @@ const REASON = {
   suspicious_description: 'საეჭვო ტექსტი აღწერაში', mandate_expired: 'მანდატის ვადა ამოიწურა', no_mandate: 'მანდატი არ არის',
   out_of_stock: 'მარაგში აღარ არის', product_changed: 'ფასი შეიცვალა', owner_rejected: 'თქვენ უარი თქვით',
   delivery_too_late: 'ვადაში ვერ მოიტანენ', declined: 'ბანკმა უარყო',
+  bad_checkout: 'მაღაზიის ხელმოწერა არასწორია', bad_payment_mandate: 'აგენტის ხელმოწერა არასწორია',
+  checkout_expired: 'მაღაზიის ფასის ვადა გავიდა',
 };
 const EVENT = {
   mandate_changed: 'მანდატი შეიცვალა', payment_blocked: 'გადახდა დაიბლოკა', paying: 'გადახდა გაიგზავნა',
   paid: 'გადახდილია', needs_confirmation: 'ელოდება დადასტურებას', rejected: 'უარყოფილია', failed: 'ბანკმა უარყო',
   refunding: 'თანხა ბრუნდება', refunded: 'თანხა დაბრუნდა', payment_unknown: 'ბანკის პასუხი უცნობია',
   refund_error: 'დაბრუნების შეცდომა', refund_failed: 'დაბრუნება ვერ მოხერხდა',
+  owner_key_registered: 'მოწყობილობა დარეგისტრირდა', receipt_invalid: 'ქვითრის ხელმოწერა არასწორია',
 };
-const ALERT = new Set(['payment_blocked', 'rejected', 'failed', 'refund_failed', 'refund_error', 'needs_confirmation']);
+const ALERT = new Set(['payment_blocked', 'rejected', 'failed', 'refund_failed', 'refund_error', 'needs_confirmation', 'receipt_invalid']);
 
 const el = (tag, text, className) => {
   const e = document.createElement(tag);
@@ -37,6 +40,58 @@ async function api(path, method = 'GET', body) {
   return data;
 }
 
+// Ключ ребёнка: ECDSA P-256 в браузере, закрытая часть не извлекается и хранится в IndexedDB.
+// Им подписываются мандат и подтверждения (AP2-подобно, ES256); сервер сайта и агент подделать их не могут.
+const idb = () => new Promise((ok, fail) => {
+  const r = indexedDB.open('larium', 1);
+  r.onupgradeneeded = () => r.result.createObjectStore('keys');
+  r.onsuccess = () => ok(r.result);
+  r.onerror = () => fail(r.error);
+});
+async function deviceKey() {
+  const db = await idb();
+  const pair = await new Promise((ok, fail) => {
+    const q = db.transaction('keys').objectStore('keys').get('child');
+    q.onsuccess = () => ok(q.result);
+    q.onerror = () => fail(q.error);
+  });
+  if (pair) return pair;
+  const fresh = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, false, ['sign', 'verify']);
+  await new Promise((ok, fail) => {
+    const tx = db.transaction('keys', 'readwrite');
+    tx.objectStore('keys').put(fresh, 'child');
+    tx.oncomplete = ok;
+    tx.onerror = () => fail(tx.error);
+  });
+  return fresh;
+}
+async function publicJwk() {
+  const { kty, crv, x, y } = await crypto.subtle.exportKey('jwk', (await deviceKey()).publicKey);
+  return { kty, crv, x, y };
+}
+const b64u = (bytes) => btoa(String.fromCharCode(...new Uint8Array(bytes))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+const part = (obj) => b64u(new TextEncoder().encode(JSON.stringify(obj)));
+async function signJws(payload) {
+  const input = `${part({ alg: 'ES256', typ: 'JWT' })}.${part(payload)}`;
+  const sig = await crypto.subtle.sign({ name: 'ECDSA', hash: 'SHA-256' }, (await deviceKey()).privateKey, new TextEncoder().encode(input));
+  return `${input}.${b64u(sig)}`;
+}
+const now = () => Math.floor(Date.now() / 1000);
+// Тот же документ, что строит control/ap2.ts: открытый мандат AP2 с нашими четырьмя ограничениями.
+// В cnf ключ агента: закрытые мандаты по этому мандату примут только с его подписью.
+const openMandate = (l, agentKey) => ({
+  vct: 'mandate.payment.open.1',
+  cnf: { jwk: agentKey },
+  constraints: [
+    { type: 'payment.amount_range', currency: 'GEL', max: l.perPurchaseLimit },
+    { type: 'payment.budget', currency: 'GEL', max: l.budget },
+    { type: 'payment.execution_date', not_after: l.validUntil },
+    { type: 'ge.larium.allowed_categories', allowed: l.categories },
+  ],
+  iat: now(),
+});
+const approval = (p) => ({ vct: 'ge.larium.confirmation.1', purchase_id: p.purchaseId, amount: { amount: p.total, currency: 'GEL' }, iat: now() });
+
 function showLogin() { $('panel').hidden = true; $('login').hidden = false; }
 function showPanel() { $('login').hidden = true; $('panel').hidden = false; }
 
@@ -44,8 +99,17 @@ const products = new Map(); // purchaseId -> название, для строк
 let lastEvent = 0;
 let formTouched = false;
 
+let deviceChecked = false;
+async function checkDevice(m) {
+  if (deviceChecked || !m?.ownerKey) return;
+  deviceChecked = true;
+  const mine = await publicJwk();
+  $('device-note').hidden = mine.x === m.ownerKey.x && mine.y === m.ownerKey.y;
+}
+
 function renderMandate(m) {
   if (!m) return;
+  checkDevice(m).catch(() => {});
   $('spent').textContent = gel(m.spent);
   $('budget-of').textContent = gel(m.budget);
   $('meter-fill').style.width = `${Math.min(100, (m.spent / m.budget) * 100)}%`;
@@ -74,7 +138,10 @@ function renderPurchases(list) {
     yes.type = no.type = 'button';
     const act = (verb) => async () => {
       yes.disabled = no.disabled = true;
-      try { await api(`/purchases/${p.purchaseId}/${verb}`, 'POST', {}); } catch {}
+      try {
+        const body = verb === 'confirm' ? { confirmation: await signJws(approval(p)) } : {};
+        await api(`/purchases/${p.purchaseId}/${verb}`, 'POST', body);
+      } catch {}
       refresh();
     };
     yes.addEventListener('click', act('confirm'));
@@ -136,14 +203,17 @@ $('mandate-form').addEventListener('submit', async (e) => {
   const f = e.target;
   const tetri = (v) => Math.round(Number(v) * 100);
   try {
-    renderMandate(await api('/mandate', 'PUT', {
+    const limits = {
       budget: tetri(f.budget.value), perPurchaseLimit: tetri(f.perPurchaseLimit.value), validUntil: f.validUntil.value,
       categories: [...f.querySelectorAll('[name=categories]:checked')].map((c) => c.value),
-    }));
+    };
+    const { jwk } = await api('/agent-key');
+    renderMandate(await api('/mandate', 'PUT', { mandate: await signJws(openMandate(limits, jwk)), key: await publicJwk() }));
     formTouched = false;
     $('mandate-msg').textContent = 'შენახულია.';
   } catch (err) {
-    if (err.message !== 'login') $('mandate-msg').textContent = 'ვერ შეინახა. შეამოწმეთ ველები.';
+    if (err.message === 'bad_signature') $('mandate-msg').textContent = 'ეს მოწყობილობა არ არის რეგისტრირებული. მანდატს მხოლოდ თქვენი პირველი მოწყობილობა ცვლის.';
+    else if (err.message !== 'login') $('mandate-msg').textContent = 'ვერ შეინახა. შეამოწმეთ ველები.';
   }
 });
 
