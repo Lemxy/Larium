@@ -1,14 +1,15 @@
 // Запуск: node run.ts            (все сервисы)
-//         node run.ts control    (один: shop, control, payment, agent)
+//         node run.ts control    (один: shop, control, payment, agent, web)
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { envFor, loadEnv } from './env.ts';
 
 export const FILES: Record<string, string> = {
-  shop: 'agent/dev-shop.ts', // временно, пока нет shops/
+  shop: 'shops/server.ts',
   control: 'control/server.ts',
   payment: 'payment/payment.ts',
   agent: 'agent/agent.ts',
+  web: 'web/server.ts',
 };
 
 export function start(service: string, all: Record<string, string | undefined> = loadEnv()) {

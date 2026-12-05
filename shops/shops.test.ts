@@ -1,0 +1,40 @@
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import type { AddressInfo } from 'node:net';
+import { test } from 'node:test';
+import { createShops } from './server.ts';
+
+const catalog = JSON.parse(readFileSync(new URL('catalog.json', import.meta.url), 'utf8'));
+
+async function withShops(fn: (url: string, events: any[]) => Promise<void>) {
+  const events: any[] = [];
+  const server = createShops(catalog, async (e) => { events.push(e); }, 10).listen(0, '127.0.0.1');
+  await new Promise((r) => server.once('listening', r));
+  try { await fn(`http://127.0.0.1:${(server.address() as AddressInfo).port}`, events); } finally { server.close(); }
+}
+const post = (url: string, body: unknown) =>
+  fetch(url, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+
+test('поиск идёт по всем магазинам, у товара есть магазин и дата доставки', () => withShops(async (url) => {
+  const { products } = await (await fetch(`${url}/products?q=${encodeURIComponent('წიწიბურა')}`)).json();
+  assert.deepEqual(products.map((p: any) => p.shopId).sort(), ['shop1', 'shop2']);
+  assert.match(products[0].deliveryDate, /^\d{4}-\d{2}-\d{2}$/);
+  assert.ok(products[0].shopName);
+  assert.equal((await fetch(`${url}/products/shop1/nope`)).status, 404);
+}));
+
+test('повтор заказа с тем же purchaseId не создаёт второй, другой товар отклоняется', () => withShops(async (url) => {
+  const order = { purchaseId: 'x1', shopId: 'shop1', productId: 'p1', quantity: 1 };
+  const a = await (await post(`${url}/orders`, order)).json();
+  const b = await (await post(`${url}/orders`, order)).json();
+  assert.equal(a.orderId, b.orderId);
+  assert.equal((await post(`${url}/orders`, { ...order, productId: 'p4' })).status, 409);
+}));
+
+test('демо: товар пропадает после заказа, приходит один callback, потом товар возвращается', () => withShops(async (url, events) => {
+  await post(`${url}/orders`, { purchaseId: 'r1', shopId: 'shop1', productId: 'p6', quantity: 1 });
+  assert.equal((await (await fetch(`${url}/products/shop1/p6`)).json()).inStock, false);
+  await new Promise((r) => setTimeout(r, 50));
+  assert.deepEqual(events, [{ purchaseId: 'r1', orderId: 'o-r1', status: 'out_of_stock' }]);
+  assert.equal((await (await fetch(`${url}/products/shop1/p6`)).json()).inStock, true);
+}));

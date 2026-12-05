@@ -1,0 +1,101 @@
+// Мок-магазины для демо: три вымышленных магазина из catalog.json. Запуск: node run.ts shop
+import { readFileSync } from 'node:fs';
+import { createServer } from 'node:http';
+import { fileURLToPath } from 'node:url';
+
+type Item = {
+  productId: string; name: string; category: string; price: number; deliveryDays: number;
+  description?: string; demo?: { outOfStockAfterOrder?: boolean };
+};
+type Catalog = { shops: { shopId: string; name: string; products: Item[] }[] };
+type Callback = (event: { purchaseId: string; orderId: string; status: 'out_of_stock' }) => Promise<void>;
+
+const ID = /^[A-Za-z0-9_-]{1,64}$/;
+const dayInTbilisi = (offset: number, now = Date.now()) =>
+  new Date(now + 4 * 3600_000 + offset * 86_400_000).toISOString().slice(0, 10);
+
+export function createShops(catalog: Catalog, callback: Callback, callbackDelayMs = 3000) {
+  const outOfStock = new Set<string>();
+  const orders = new Map<string, { orderId: string; key: string }>(); // purchaseId -> заказ, повтор не создаёт второй
+  const view = (shopId: string, shopName: string, p: Item) => ({
+    shopId, shopName, productId: p.productId, name: p.name, description: p.description ?? p.name,
+    category: p.category, price: p.price, inStock: !outOfStock.has(`${shopId}/${p.productId}`),
+    deliveryDate: dayInTbilisi(p.deliveryDays),
+  });
+  const all = () => catalog.shops.flatMap((s) => s.products.map((p) => ({ item: p, product: view(s.shopId, s.name, p) })));
+  const find = (shopId: string, productId: string) => all().find((x) => x.product.shopId === shopId && x.product.productId === productId);
+
+  function order(body: any) {
+    const { purchaseId, shopId, productId, quantity } = body ?? {};
+    if (![purchaseId, shopId, productId].every((v) => typeof v === 'string' && ID.test(v))
+      || !Number.isInteger(quantity) || quantity < 1) return { status: 400, data: { error: { code: 'bad_request', message: 'bad_request' } } };
+    const key = `${shopId}/${productId}/${quantity}`;
+    const existing = orders.get(purchaseId);
+    if (existing) {
+      return existing.key === key ? { status: 200, data: { orderId: existing.orderId, status: 'accepted' } }
+        : { status: 409, data: { error: { code: 'purchase_id_reused', message: 'purchase_id_reused' } } };
+    }
+    const found = find(shopId, productId);
+    if (!found) return { status: 404, data: { error: { code: 'not_found', message: 'not_found' } } };
+    if (!found.product.inStock) return { status: 409, data: { error: { code: 'out_of_stock', message: 'out_of_stock' } } };
+    const orderId = `o-${purchaseId}`;
+    orders.set(purchaseId, { orderId, key });
+    if (found.item.demo?.outOfStockAfterOrder) {
+      // Демо сбоя: заказ принят, потом склад сообщает, что товара нет. После callback товар «привозят»
+      // снова, чтобы сценарий можно было повторить без перезапуска.
+      const stockKey = `${shopId}/${productId}`;
+      outOfStock.add(stockKey);
+      setTimeout(() => callback({ purchaseId, orderId, status: 'out_of_stock' })
+        .catch((e) => console.error('callback:', String(e)))
+        .finally(() => setTimeout(() => outOfStock.delete(stockKey), callbackDelayMs)), callbackDelayMs);
+    }
+    return { status: 200, data: { orderId, status: 'accepted' } };
+  }
+
+  return createServer(async (req, res) => {
+    const send = (status: number, data: unknown) =>
+      res.writeHead(status, { 'content-type': 'application/json; charset=utf-8' }).end(JSON.stringify(data));
+    try {
+      const url = new URL(req.url ?? '/', 'http://shops');
+      const [, a, shopId, productId, extra] = url.pathname.split('/');
+      if (req.method === 'GET' && a === 'products' && !extra) {
+        if (shopId || productId) {
+          const found = shopId && productId ? find(shopId, productId) : undefined;
+          return void (found ? send(200, found.product) : send(404, { error: { code: 'not_found', message: 'not_found' } }));
+        }
+        const q = (url.searchParams.get('q') ?? '').trim().toLowerCase();
+        return void send(200, { products: all().map((x) => x.product).filter((p) => p.name.toLowerCase().includes(q)) });
+      }
+      if (req.method === 'POST' && url.pathname === '/orders') {
+        let text = '';
+        for await (const chunk of req.setEncoding('utf8')) {
+          text += chunk;
+          if (text.length > 10_000) return void send(413, { error: { code: 'too_large', message: 'too_large' } });
+        }
+        let body: any = null;
+        try { body = JSON.parse(text); } catch {}
+        const { status, data } = order(body);
+        return void send(status, data);
+      }
+      send(404, { error: { code: 'not_found', message: 'not_found' } });
+    } catch (e) {
+      console.error(e);
+      send(500, { error: { code: 'error', message: 'error' } });
+    }
+  });
+}
+
+if (process.argv[1] === fileURLToPath(import.meta.url)) {
+  const catalog: Catalog = JSON.parse(readFileSync(new URL('catalog.json', import.meta.url), 'utf8'));
+  const control = process.env.CONTROL_URL ?? 'http://localhost:4003';
+  const callback: Callback = async (event) => {
+    const res = await fetch(`${control}/callbacks/shop`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${process.env.SHOP_TOKEN}`, 'content-type': 'application/json' },
+      body: JSON.stringify(event),
+      signal: AbortSignal.timeout(10_000),
+    });
+    if (!res.ok) throw new Error(`control: ${res.status}`);
+  };
+  createShops(catalog, callback).listen(4001, '127.0.0.1', () => console.log('shops: http://localhost:4001'));
+}
