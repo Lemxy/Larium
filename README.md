@@ -27,8 +27,8 @@ control pay for it.
 flowchart LR
   parent([Parent: chat in Georgian]) --> web
   child([Child: mandate, confirm, audit log]) --> web
-  web["web/ (site, in progress)"] -->|POST /chat| agent
-  web -->|OWNER_TOKEN| control
+  web["web/: site server"] -->|POST /chat| agent
+  web -->|OWNER_TOKEN, after child's password| control
   subgraph agent["agent/ (LLM)"]
     loop[Groq gpt-oss-120b tool loop] -->|stdio| mcp[MCP server]
   end
@@ -46,8 +46,8 @@ flowchart LR
 | `agent/` | 4002 | Chat API. Runs the model loop; tools are reached only through its own MCP server (`agent/mcp.ts`). |
 | `control/` | 4003 | Holds the mandate, decides `paying` / `needs_confirmation` / `rejected`, starts payments, refunds, audit log. |
 | `payment/` | 4004 | Transfers through TBC BIS sandbox, idempotency, status polling, refunds. |
-| `shops/` | 4001 | Mock catalogs in Georgian. Until `shops/` lands, `agent/dev-shop.ts` serves a temporary catalog. |
-| `web/` | 3000 | Chat, mandate form, confirm button, audit log. In progress. |
+| `shops/` | 4001 | Three fictional shops (two markets, one pharmacy) from `shops/catalog.json`, orders, out-of-stock callback. |
+| `web/` | 3000 | Parent's chat at `/`, child's panel at `/child` (mandate, confirm, purchases, audit log). Holds `OWNER_TOKEN` server-side. |
 
 The API between parts is in [API.md](API.md).
 
@@ -115,7 +115,7 @@ customer authentication is the child's confirmation, and deferred or recurring p
 | Refund | A reverse transfer from the shop's test account to the family's. Real sandbox call, but a real refund would be the merchant's job. |
 | Balance | `GET /balance` shows a different sandbox test account: the sandbox does not return the family account's balance. |
 | Payment callbacks | BIS has no callbacks, so `payment/` polls transfer status and calls control itself. |
-| Shops | Mock catalogs in Georgian. Currently `agent/dev-shop.ts` (temporary). |
+| Shops | **Mocked.** Fictional shops in `shops/catalog.json`, illustrative prices. Rice is set to go out of stock after an order, to show the refund. |
 | Solana top-up | **Not implemented yet.** Planned: a Solana Pay request with a unique reference, paid in Devnet USDC, found and checked by the agent. |
 
 No real money, real cards or production keys are used. `payment/` refuses to start with any bank URL other
@@ -123,6 +123,9 @@ than the TBC sandbox.
 
 ## Security and stability
 
+- **The child's token never reaches a browser.** The site server keeps `OWNER_TOKEN`; the child's panel opens
+  only after `CHILD_PASSWORD` and uses an `HttpOnly`, `SameSite=Strict` cookie. The parent's chat cannot confirm
+  purchases. Non-GET requests must be JSON, so another page cannot post to the site. Static files come from a fixed list.
 - **The agent cannot pay.** It has no bank keys and no owner token; it reaches control only with
   `AGENT_TOKEN`, which can request purchases and read statuses. Changing the mandate and confirming need
   `OWNER_TOKEN` (the child's). Each service gets only its own secrets from `.env` (`env.ts`, tested).
@@ -155,7 +158,10 @@ than the TBC sandbox.
 - A transfer the bank never finds stays `pending`; this needs manual review.
 - If the shop does not answer an order, control refunds, although the shop might have accepted it.
 - No database migrations.
-- The agent's chat has no authentication; it listens on 127.0.0.1 only.
+- The parent's chat has no login: whoever opens the site can write to the agent (spending is still bound by
+  the mandate). All services listen on 127.0.0.1; to put the site online, add a password in the reverse proxy.
+- Child sessions live in memory: after a restart the child logs in again.
+- The site loads its fonts from Google Fonts; offline it falls back to Sylfaen.
 - Georgian reply templates were not checked by a native speaker.
 - Groq's per-minute limit can cause short pauses; the agent retries after `retry-after`.
 
@@ -175,11 +181,12 @@ cp .env.example .env
 
 Fill `.env`: `TBC_BASE_URL=https://test-api.tbcbank.ge`, the app's Key and Secret as `TBC_CLIENT_ID` and
 `TBC_CLIENT_SECRET`, `GROQ_API_KEY`, four different random strings for `OWNER_TOKEN`, `AGENT_TOKEN`,
-`SHOP_TOKEN`, `INTERNAL_TOKEN`, and optionally `DEMO_DECLINE_AMOUNT=1313` (the price of sugar in the dev shop).
+`SHOP_TOKEN`, `INTERNAL_TOKEN`, a `CHILD_PASSWORD` for the child's panel, and optionally `DEMO_DECLINE_AMOUNT=1313`
+(the price of sugar in the mock shop).
 
 ```sh
 npm test       # unit and HTTP tests, no network, no .env needed
-npm start      # all services
+npm start      # all services; open http://localhost:3000 (parent) and http://localhost:3000/child (child)
 npm run e2e    # full run with real Groq and TBC sandbox, checks every scenario, exit code 1 on failure
 ```
 
@@ -188,7 +195,7 @@ prescription medicine refused, purchase above the limit confirmed by the child, 
 payment with refund and replacement offer, injection in a product description, delivery too late, status of an
 earlier purchase.
 
-Without the site, the API can be driven by hand:
+The API can also be driven by hand:
 
 ```sh
 curl -X PUT localhost:4003/mandate -H "authorization: Bearer $OWNER_TOKEN" -H "content-type: application/json" \
@@ -203,11 +210,11 @@ Money is in tetri (`15000` = 150 GEL).
 ## Repository
 
 ```
-agent/    chat service, model loop (loop.ts), MCP server (mcp.ts), temporary dev shop, e2e run
+agent/    chat service, model loop (loop.ts), MCP server (mcp.ts), e2e run
 control/  mandate and payment rules, AP2-style documents, audit log
 payment/  TBC BIS sandbox client, idempotent transfers, refunds; probe.ts records what the sandbox accepts
-web/      site (in progress)
-shops/    mock catalogs (in progress)
+web/      site server and pages (no build step, plain JS)
+shops/    mock shops and catalog.json
 ```
 
 Team: Lemxy (code), 0APL (design).

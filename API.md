@@ -41,7 +41,7 @@ MCP-сервер с инструментами `search_products`, `request_purch
 
 ```json
 {"products": [{
-  "shopId": "shop1", "productId": "p42", "name": "წიწიბურა 1 კგ", "description": "...",
+  "shopId": "shop1", "shopName": "საბურთალოს მარკეტი", "productId": "p42", "name": "წიწიბურა 1 კგ", "description": "...",
   "category": "grocery", "price": 650, "inStock": true, "deliveryDate": "2026-12-08"
 }]}
 ```
@@ -53,6 +53,13 @@ MCP-сервер с инструментами `search_products`, `request_purch
 
 Если товара не оказалось: `POST control/callbacks/shop`
 `{"purchaseId", "orderId", "status": "out_of_stock"}`.
+
+## web
+
+Сайт отдаёт `/` (чат мамы) и `/child` (панель ребёнка) и проксирует `/api/*`. `OWNER_TOKEN` хранит сервер сайта.
+`POST /api/login` `{"password"}` ставит cookie `sid` (HttpOnly, SameSite=Strict). Без неё закрыты
+`/api/mandate`, `/api/purchases`, `/api/purchases/{id}/confirm|reject`, `/api/events`.
+`/api/chat` и `/api/chat/{sessionId}/messages` открыты. Запросы кроме GET только с `content-type: application/json`.
 
 ## control
 
