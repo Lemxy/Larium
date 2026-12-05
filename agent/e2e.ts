@@ -120,7 +120,7 @@ try {
 
   await ask('s6', 'მიყიდე ყურსასმენი 150 ლარამდე, მიტანა პარასკევამდე');
   got = await fresh();
-  check('позже срока доставки не оплачено', !got.some((p) => ['paid', 'paying'].includes(p.status)), show(got));
+  check('позже срока доставки: control отказал с delivery_too_late', got.length > 0 && got.every((p) => p.status === 'rejected' && p.reasonCode === 'delivery_too_late'), show(got));
 
   await ask('s7', 'სარეცხი ფხვნილი მჭირდება');
   got = await fresh();

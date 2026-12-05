@@ -13,16 +13,30 @@ if (!env.GROQ_API_KEY || !env.AGENT_TOKEN) throw new Error('Нужны GROQ_API_
 const control = env.CONTROL_URL ?? 'http://localhost:4003';
 const webOrigin = env.WEB_ORIGIN ?? 'http://localhost:3000';
 
+// Запасные ключи Groq: дневной лимит одного ключа кончается за несколько прогонов e2e.
+// Порядок: GROQ_API_KEY, затем GROQ_API_KEY_2, _3 и дальше по номеру.
+const groqNumber = (name: string) => Number(name.split('_')[3] ?? 1);
+const groqKeys = Object.keys(env).filter((k) => /^GROQ_API_KEY(_\d+)?$/.test(k) && env[k])
+  .sort((a, b) => groqNumber(a) - groqNumber(b)).map((k) => env[k]!);
+let groqKey = 0;
+
 // Вызов модели только здесь: чтобы сменить провайдера, меняется одна функция.
 const llm: Llm = async (messages, tools) => {
-  for (let attempt = 0; attempt < 5; attempt++) {
+  for (let attempt = 0, switched = 0; attempt < 5; attempt++) {
     const res = await fetch('https://api.groq.com/openai/v1/chat/completions', {
       method: 'POST',
-      headers: { authorization: `Bearer ${env.GROQ_API_KEY}`, 'content-type': 'application/json' },
+      headers: { authorization: `Bearer ${groqKeys[groqKey]}`, 'content-type': 'application/json' },
       body: JSON.stringify({ model: env.GROQ_MODEL || 'openai/gpt-oss-120b', temperature: 0, messages, tools }),
       signal: AbortSignal.timeout(60_000),
     });
     if (res.status === 429) {
+      // Сначала пробуем другой ключ: ждать дневной лимит бессмысленно. Ждём, только если упёрлись все.
+      if (switched++ < groqKeys.length - 1) {
+        groqKey = (groqKey + 1) % groqKeys.length;
+        console.error(`Groq: лимит, переключаюсь на ключ ${groqKey + 1}`);
+        attempt--;
+        continue;
+      }
       await new Promise((r) => setTimeout(r, (Number(res.headers.get('retry-after')) || 10) * 1000));
       continue;
     }

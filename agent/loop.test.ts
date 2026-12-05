@@ -77,3 +77,20 @@ test('найденный, но не заказанный товар не про�
 test('календарь даёт даты по Тбилиси', () => {
   assert.match(calendar(new Date('2026-12-04T21:00:00Z')), /2026-12-05 Saturday.*2026-12-11 Friday/);
 });
+
+test('модель упала после покупки: покупка не теряется, подписи в модель не уходят', async () => {
+  let sent = '';
+  let step = 0;
+  const result = await runTurn({
+    llm: async (messages) => {
+      if (step++) { sent = messages.at(-1)!.content; throw new Error('Groq 413'); }
+      return { tool_calls: [call('request_purchase', '{"shopId":"s","productId":"p","quantity":1}')] };
+    },
+    callTool: async () => '{"purchaseId":"x","status":"paid","total":650,"product":{"name":"n"},"paymentMandateJws":"long-jws"}',
+    tools: [tool('request_purchase')], messages: [], turnId: 't',
+  });
+  assert.match(result.reply, /n: გადახდილია/);
+  assert.match(result.reply, /ვერ დავასრულე/);
+  assert.deepEqual(result.purchases.map((p) => p.purchaseId), ['x']);
+  assert.doesNotMatch(sent, /long-jws/);
+});
