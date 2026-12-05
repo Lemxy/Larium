@@ -61,8 +61,14 @@ input, textarea {
 .sign-ka { font: 900 1.7rem/1 var(--text); }
 .sign-en { font: 800 .62rem/1.4 var(--text); letter-spacing: .25em; margin-top: 4px; }
 .tagline { margin: 0; max-width: 15em; font-size: .95rem; }
-.limits { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 10px; flex-basis: 100%; order: 3; }
-.limits li { border: 2px solid var(--ink); background: #fff; padding: 4px 12px; font-size: .92rem; }
+.limits { list-style: none; margin: 0 0 0 auto; padding: 0; display: flex; flex-wrap: wrap; align-items: stretch; gap: 10px; }
+.limits li { display: grid; align-content: center; border: 2px solid var(--ink); background: #fff; padding: 4px 12px; font-size: .8rem; }
+.limits b { font-size: 1.15rem; line-height: 1.3; }
+.limits .left { min-width: 13em; }
+.limits .left b { font-size: 1.5rem; }
+.bar { display: block; height: 6px; background: var(--wall-line); }
+.bar span { display: block; height: 100%; width: 0; background: var(--blue); }
+.limits + .switch { margin-left: 0; }
 .switch { margin-left: auto; color: var(--ink); font-weight: 800; }
 /* временный переключатель KA/RU (translate.js) */
 .lang { background: #fff; color: var(--ink); padding: .2em .7em; font-size: .85rem; }
@@ -87,10 +93,10 @@ input, textarea {
 .section-head p { margin: 0; font-size: .92rem; }
 section h2 { font-size: clamp(1.5rem, 2.4vw, 2rem); }
 
-.tags { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 26px 20px; }
+.tags { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); gap: 20px 18px; }
 .tag {
   position: relative; display: flex; flex-direction: column; gap: 4px;
-  background: var(--kraft); padding: 26px 14px 16px; box-shadow: var(--tag-shadow); transform: rotate(-.8deg);
+  background: var(--kraft); padding: 24px 14px 12px; box-shadow: var(--tag-shadow); transform: rotate(-.8deg);
 }
 /* ценники висят неровно, как на рынке */
 .tag:nth-child(3n+2) { transform: rotate(.6deg); }
@@ -99,7 +105,7 @@ section h2 { font-size: clamp(1.5rem, 2.4vw, 2rem); }
   content: ''; position: absolute; top: 9px; left: 50%; width: 9px; height: 9px; margin-left: -4px;
   border-radius: 50%; background: var(--wall); box-shadow: inset 1px 1px 2px rgb(0 0 0 / .35);
 }
-.tag-name { font-weight: 800; font-size: 1.05rem; line-height: 1.25; }
+.tag-name { font-weight: 800; font-size: 1.05rem; line-height: 1.25; min-height: 2.5em; }
 .tag-meta { font-size: .85rem; color: #3b3224; }
 .tag-price { font: 400 2.5rem/1.1 var(--price); margin: 6px 0 0; }
 .tag-price small { font: 800 1.3rem var(--text); margin-left: 4px; }
@@ -109,9 +115,9 @@ section h2 { font-size: clamp(1.5rem, 2.4vw, 2rem); }
   margin: 6px 0 0; padding: 6px 10px; border: 2px solid var(--stamp); background: var(--stamp-bg);
   color: var(--stamp); font-weight: 800; font-size: .88rem; line-height: 1.35; transform: rotate(-1deg);
 }
-.tag button { margin-top: auto; background: var(--paper); color: var(--ink); transform: rotate(.5deg); }
+.tag button { margin-top: 8px; background: var(--paper); color: var(--ink); transform: rotate(.5deg); }
 .tag button:hover { background: var(--ink); color: var(--paper); border-color: var(--ink); }
-.tag-spacer { flex: 1; min-height: 10px; }
+.tag-spacer { flex: 1; }
 .empty { font-size: 1.1rem; }
 
 .shops { list-style: none; margin: 18px 0 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 14px; }
@@ -124,7 +130,12 @@ section h2 { font-size: clamp(1.5rem, 2.4vw, 2rem); }
 .catalog > section + section { margin-top: 44px; }
 
 /* ---------- Корзина и чат ---------- */
-.side { position: sticky; top: 16px; display: grid; gap: 22px; max-height: calc(100vh - 32px); overflow-y: auto; padding: 0 4px 4px 0; }
+/* корзина сверху, чат по высоте содержимого: переписка прокручивается внутри, поле ввода на виду */
+.side { position: sticky; top: 16px; display: flex; flex-direction: column; gap: 18px; max-height: calc(100vh - 32px); overflow-y: auto; }
+.side > * { flex-shrink: 0; }
+.chat .slips { max-height: 28vh; overflow-y: auto; }
+.cart:has(#cart-empty:not([hidden])) :is(.cart-row, .cart-total, #buy, #buy + .note) { display: none; }
+.cart-lines { max-height: 22vh; overflow-y: auto; }
 .box { background: var(--paper); border: 2px solid var(--ink); padding: 18px; }
 .box h2 { font-size: 1.5rem; margin-bottom: 8px; }
 .cart-lines { list-style: none; margin: 8px 0; padding: 0; }
@@ -138,8 +149,9 @@ section h2 { font-size: clamp(1.5rem, 2.4vw, 2rem); }
 .cart-total { margin: 10px 0 14px; font-weight: 800; font-size: 1.1rem; }
 .cart-total b { font: 400 2.2rem/1 var(--price); }
 
-.chat .examples { list-style: none; padding: 0; margin: 6px 0 12px; display: grid; gap: 8px; justify-items: end; }
-.chat .examples button { font-weight: 600; font-size: .9rem; text-align: right; }
+.chat .examples { list-style: none; padding: 0; margin: 4px 0 10px; display: flex; flex-wrap: wrap; gap: 6px; }
+.chat .examples button { background: #fff; color: var(--ink); border-width: 1px; font-weight: 400; font-size: .82rem; padding: .25em .7em; text-align: left; }
+.chat .examples button:hover { background: var(--ink); color: var(--paper); border-color: var(--ink); }
 .slips { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 10px; }
 .slip { padding: 8px 12px; max-width: 92%; }
 .slip p { margin: 0; white-space: pre-line; }
@@ -149,10 +161,11 @@ section h2 { font-size: clamp(1.5rem, 2.4vw, 2rem); }
 /* единственная анимация: ответ агента «печатается» сверху вниз, как чек */
 @keyframes print { from { clip-path: inset(0 0 100% 0); } to { clip-path: inset(0); } }
 @media (prefers-reduced-motion: reduce) { .slip-agent { animation: none; } }
+.tape-status:empty { margin: 0; min-height: 0; }
 .tape-status { min-height: 1.4em; color: var(--muted); margin: 8px 0; font-size: .9rem; }
 .composer { display: grid; gap: 8px; }
 .composer label { font-weight: 800; font-size: .9rem; }
-.composer textarea { resize: vertical; }
+.composer textarea { resize: none; }
 .composer button { justify-self: start; }
 
 /* ---------- Панель ребёнка ---------- */
@@ -222,6 +235,9 @@ td { padding: 8px 10px; border-bottom: 1px solid var(--wall-line); vertical-alig
 @media (max-width: 900px) {
   .shop-layout { grid-template-columns: 1fr; }
   .side { position: static; max-height: none; overflow: visible; }
+  .chat .slips { max-height: 60vh; }
+  .limits { margin-left: 0; flex-basis: 100%; order: 3; }
+  .limits + .switch { margin-left: auto; }
   .ledger { grid-template-columns: 1fr; grid-template-areas: "decisions" "mandate" "purchases" "journal"; }
 }
 @media (max-width: 520px) {

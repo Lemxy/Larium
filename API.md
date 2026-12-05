@@ -66,7 +66,7 @@ MCP-сервер с инструментами `search_products`, `request_purch
 Тоже только после входа: `GET /api/session` (проверка входа) и `GET /api/agent-key` (ключ агента для `cnf`).
 `/api/chat` и `/api/chat/{sessionId}/messages` открыты.
 Тоже открыты для витрины мамы: `GET /api/products?q=` (каталог `shops`) и `GET /api/limits` ->
-`{"mandate": true, "perPurchaseLimit", "remaining", "categories", "validUntil"}` или `{"mandate": false}`: только лимиты из мандата, без покупок и подписей.
+`{"mandate": true, "budget", "perPurchaseLimit", "remaining", "categories", "validUntil"}` или `{"mandate": false}`: только лимиты из мандата, без покупок и подписей.
 Сайт ходит в `shops` по `SHOPS_URL`. Запросы кроме GET только с `content-type: application/json`.
 
 ## control

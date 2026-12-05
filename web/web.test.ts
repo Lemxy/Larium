@@ -67,7 +67,7 @@ test('витрина мамы без входа: каталог и только 
   try {
     assert.equal((await call('/api/products?q=x')).status, 200);
     assert.deepEqual(await (await call('/api/limits')).json(),
-      { mandate: true, perPurchaseLimit: 5000, remaining: 25000, categories: ['grocery'], validUntil: '2026-12-31' });
+      { mandate: true, budget: 30000, perPurchaseLimit: 5000, remaining: 25000, categories: ['grocery'], validUntil: '2026-12-31' });
     assert.deepEqual(seen.map((s) => [s.method, s.url, s.auth]), [['GET', '/products?q=x', undefined], ['GET', '/mandate', 'Bearer owner-secret']]);
   } finally { close(); }
 });

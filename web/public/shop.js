@@ -10,6 +10,7 @@ const el = (tag, cls, text) => {
   return n;
 };
 const GROUP = { grocery: 'grocery', household: 'household', pharmacy_otc: 'pharmacy', pharmacy_rx: 'pharmacy' };
+const ORDER = Object.keys(GROUP); // порядок ценников: похожие товары рядом
 const tbilisiToday = () => new Date(Date.now() + 4 * 3600_000).toISOString().slice(0, 10);
 const daysUntil = (date) => Math.round((Date.parse(date) - Date.parse(tbilisiToday())) / 86_400_000);
 const when = (date) => { const d = daysUntil(date); return d <= 0 ? 'დღეს' : d === 1 ? 'ხვალ' : `${d} დღეში`; };
@@ -41,12 +42,14 @@ function cheapest(list) {
 function renderTags() {
   const q = $('q').value.trim().toLowerCase();
   const shown = cheapest(products.filter((p) => p.inStock && (!category || GROUP[p.category] === category) && p.name.toLowerCase().includes(q)));
+  shown.sort((a, b) => ORDER.indexOf(a.p.category) - ORDER.indexOf(b.p.category));
   const list = $('tags');
   list.replaceChildren(...shown.map(({ p, other }) => {
     const li = el('li', 'tag');
     const price = el('p', 'tag-price', (p.price / 100).toFixed(2));
     price.append(el('small', '', '₾'));
     li.append(el('span', 'tag-name', p.name), el('span', 'tag-meta', `${p.shopName} · ${when(p.deliveryDate)}`), price);
+    li.append(el('span', 'tag-spacer'));
     if (other) {
       const was = el('p', 'tag-was', 'სხვაგან: ');
       was.append(el('s', '', gel(other.price)));
@@ -54,7 +57,6 @@ function renderTags() {
     }
     const warn = warning(p);
     if (warn) li.append(el('p', 'tag-warn', warn));
-    li.append(el('span', 'tag-spacer'));
     const add = el('button', '', 'კალათაში');
     add.type = 'button';
     add.setAttribute('aria-label', `${p.name}: კალათაში`);
@@ -135,6 +137,7 @@ async function loadLimits() {
     limits = await res.json();
     $('limit-one').textContent = limits.mandate ? gel(limits.perPurchaseLimit) : 'ჯერ არ არის';
     $('limit-left').textContent = limits.mandate ? gel(limits.remaining) : 'ჯერ არ არის';
+    $('limit-bar').style.width = limits.mandate ? `${(100 * limits.remaining) / limits.budget}%` : '0';
   } catch {
     $('limit-one').textContent = $('limit-left').textContent = 'ვერ ჩაიტვირთა';
   }

@@ -85,7 +85,7 @@ export function createWeb({ agentUrl, controlUrl, shopsUrl, ownerToken, childPas
         if (!r.ok) throw new Error(`control ${r.status}`);
         const m = await r.json();
         if (!m) return void json(200, { mandate: false });
-        return void json(200, { mandate: true, perPurchaseLimit: m.perPurchaseLimit, remaining: Math.max(0, m.budget - m.spent), categories: m.categories, validUntil: m.validUntil });
+        return void json(200, { mandate: true, budget: m.budget, perPurchaseLimit: m.perPurchaseLimit, remaining: Math.max(0, m.budget - m.spent), categories: m.categories, validUntil: m.validUntil });
       }
 
       if (req.method === 'POST' && path === '/api/login') {
