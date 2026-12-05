@@ -1,11 +1,15 @@
 // MCP-сервер агента: единственный путь агента к магазинам и к контролю. К payment доступа нет.
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
+import { createPrivateKey } from 'node:crypto';
 import { z } from 'zod';
+import { closedPaymentMandate } from '../control/ap2.ts';
+import { decodeJws, signJws } from '../control/jws.ts';
 
 const shops = process.env.SHOPS_URL ?? 'http://localhost:4001';
 const control = process.env.CONTROL_URL ?? 'http://localhost:4003';
 const id = z.string().regex(/^[A-Za-z0-9_-]{1,64}$/);
+const agentKey = createPrivateKey(process.env.AGENT_SIGNING_KEY ?? '');
 
 async function call(url: string, body?: unknown) {
   const res = await fetch(url, {
@@ -32,9 +36,23 @@ server.registerTool('request_purchase', {
   description: 'Ask payment control to buy a product. Control decides: it may pay, refuse, or wait for a human.',
   inputSchema: {
     requestId: id, shopId: id, productId: id, quantity: z.number().int().min(1).max(100), reason: z.string().max(500),
-    deliverBy: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional().describe('Delivery deadline, only if the user gave one'),
+    deliverBy: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable().optional().describe('Delivery deadline, only if the user gave one'),
   },
-}, async (args) => call(`${control}/purchases`, args));
+}, async (args) => {
+  // AP2: берём у магазина подписанную корзину и подписываем над ней закрытый мандат ключом агента из cnf.
+  // Подделать цену агент не может: подпись магазина проверяет control.
+  const res = await fetch(`${shops}/checkout`, {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ shopId: args.shopId, productId: args.productId, quantity: args.quantity }),
+    signal: AbortSignal.timeout(10_000),
+  });
+  const { checkout_jwt } = (await res.json().catch(() => ({}))) as any;
+  if (!res.ok || typeof checkout_jwt !== 'string') {
+    return { content: [{ type: 'text' as const, text: JSON.stringify({ error: 'checkout_failed', status: res.status }) }], isError: true };
+  }
+  const payment_mandate = signJws(closedPaymentMandate(checkout_jwt, decodeJws(checkout_jwt)), agentKey);
+  return call(`${control}/purchases`, { ...args, checkout_jwt, payment_mandate });
+});
 
 server.registerTool('get_purchase', {
   description: 'Get the current status of a purchase.',

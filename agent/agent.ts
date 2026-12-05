@@ -1,9 +1,11 @@
 // Чат-сервис агента. Запуск: npm start (из папки agent).
-import { randomUUID } from 'node:crypto';
+import { createPrivateKey, randomUUID } from 'node:crypto';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { fileURLToPath } from 'node:url';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
+import { newSigningKey, publicJwk } from '../control/jws.ts';
 import { calendar, describe, gel, runTurn, SYSTEM, type Llm, type Message, type Tool } from './loop.ts';
 
 const env = process.env;
@@ -32,11 +34,18 @@ const llm: Llm = async (messages, tools) => {
   throw new Error('Groq: лимит запросов');
 };
 
+// Ключ агента: им MCP-сервер подписывает закрытые мандаты. Ребёнок вписывает его публичную часть в cnf мандата,
+// поэтому ключ постоянный и лежит в файле (в .gitignore).
+const keyFile = env.AGENT_KEY_FILE ?? fileURLToPath(new URL('agent-key.pem', import.meta.url));
+if (!existsSync(keyFile)) writeFileSync(keyFile, newSigningKey().export({ format: 'pem', type: 'pkcs8' }) as string, { mode: 0o600 });
+const agentKeyPem = readFileSync(keyFile, 'utf8');
+const agentJwk = publicJwk(createPrivateKey(agentKeyPem));
+
 const mcp = new Client({ name: 'larium-agent', version: '0.1.0' });
 await mcp.connect(new StdioClientTransport({
   command: process.execPath,
   args: [fileURLToPath(new URL('mcp.ts', import.meta.url))],
-  env: { AGENT_TOKEN: env.AGENT_TOKEN, CONTROL_URL: control, SHOPS_URL: env.SHOPS_URL ?? 'http://localhost:4001' },
+  env: { AGENT_TOKEN: env.AGENT_TOKEN, CONTROL_URL: control, SHOPS_URL: env.SHOPS_URL ?? 'http://localhost:4001', AGENT_SIGNING_KEY: agentKeyPem },
 }));
 const tools: Tool[] = (await mcp.listTools()).tools.map((t) => {
   const parameters: any = structuredClone(t.inputSchema);
@@ -130,6 +139,7 @@ createServer(async (req, res) => {
   if (req.method === 'OPTIONS') return void res.writeHead(204).end();
   try {
     const url = new URL(req.url ?? '/', 'http://agent');
+    if (req.method === 'GET' && url.pathname === '/key') return void send(200, { jwk: agentJwk });
     const match = url.pathname.match(/^\/chat\/([A-Za-z0-9_-]{1,64})\/messages$/);
     if (req.method === 'GET' && match) {
       const after = Number(url.searchParams.get('after')) || 0;

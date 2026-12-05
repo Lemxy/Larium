@@ -4,6 +4,8 @@
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { closedPaymentMandate, confirmation, openPaymentMandate } from '../control/ap2.ts';
+import { decodeJws, newSigningKey, publicJwk, signJws, verifyJws } from '../control/jws.ts';
 import { loadEnv } from '../env.ts';
 import { start } from '../run.ts';
 
@@ -55,9 +57,23 @@ const lastReply = async (sessionId: string) => (await api('GET', `${AGENT}/chat/
 
 try {
   await sleep(2500);
-  await api('PUT', `${CONTROL}/mandate`, owner, {
-    budget: 30000, perPurchaseLimit: 15000, categories: ['grocery', 'pharmacy_otc', 'household'], validUntil: '2026-12-31',
+  // Ключ ребёнка: в жизни он в браузере, здесь в памяти теста.
+  const child = newSigningKey();
+  const limits = { budget: 30000, perPurchaseLimit: 15000, categories: ['grocery', 'pharmacy_otc', 'household'], validUntil: '2099-12-31' };
+  const { jwk: agentKey } = await api('GET', `${AGENT}/key`);
+  const unsigned = await api('PUT', `${CONTROL}/mandate`, owner, { mandate: signJws(openPaymentMandate(limits, agentKey), newSigningKey()) });
+  check('мандат без ключа ребёнка не принят', unsigned.error?.code === 'bad_key');
+  const set = await api('PUT', `${CONTROL}/mandate`, owner, { mandate: signJws(openPaymentMandate(limits, agentKey), child), key: publicJwk(child) });
+  check('подписанный мандат принят, ключи ребёнка и агента записаны', set.ownerKey?.x === publicJwk(child).x && set.agentKey?.x === agentKey.x);
+
+  // Тот, у кого есть AGENT_TOKEN, но нет ключа агента, купить не может.
+  const shopCheckout = (await api('POST', 'http://localhost:4001/checkout', undefined, { shopId: 'shop1', productId: 'p1', quantity: 1 })).checkout_jwt;
+  const fake = await api('POST', `${CONTROL}/purchases`, env.AGENT_TOKEN, {
+    requestId: 'forged-1', shopId: 'shop1', productId: 'p1', quantity: 1, reason: 'x', checkout_jwt: shopCheckout,
+    payment_mandate: signJws(closedPaymentMandate(shopCheckout, decodeJws(shopCheckout)), newSigningKey()),
   });
+  check('закрытый мандат чужим ключом заблокирован', fake.reasonCode === 'bad_payment_mandate');
+  known.add(fake.purchaseId);
 
   await ask('s1', 'წიწიბურა და წნევის წამალი გამითავდა');
   let got = await fresh();
@@ -71,10 +87,18 @@ try {
   check('дороже лимита ждёт ребёнка', !!waiting, show(got));
   if (waiting) {
     console.log('  [ребёнок подтверждает]');
-    await api('POST', `${CONTROL}/purchases/${waiting.purchaseId}/confirm`, owner);
+    const forged = await api('POST', `${CONTROL}/purchases/${waiting.purchaseId}/confirm`, owner, { confirmation: signJws(confirmation(waiting), newSigningKey()) });
+    check('подтверждение чужим ключом отклонено', forged.error?.code === 'bad_signature');
+    await api('POST', `${CONTROL}/purchases/${waiting.purchaseId}/confirm`, owner, { confirmation: signJws(confirmation(waiting), child) });
     await sleep(3000);
     for (const m of (await api('GET', `${AGENT}/chat/s2/messages?after=2`)).messages) console.log(`  АГЕНТ: ${m.text}`);
-    check('после подтверждения оплачено', (await api('GET', `${CONTROL}/purchases/${waiting.purchaseId}`, owner)).status === 'paid');
+    const paid = await api('GET', `${CONTROL}/purchases/${waiting.purchaseId}`, owner);
+    check('после подтверждения оплачено', paid.status === 'paid');
+    const bankKey = (await api('GET', 'http://localhost:4004/jwks', env.INTERNAL_TOKEN)).keys[0];
+    check('квитанция подписана ключом payment', verifyJws(paid.paymentReceipt?.jws, bankKey)?.status === 'Success');
+    const shopKey = (await api('GET', 'http://localhost:4001/jwks')).keys[0];
+    check('цепочка: корзина магазина, мандат агента над ней', !!verifyJws(paid.checkout?.jws, shopKey)
+      && !!verifyJws(paid.paymentMandateJws, agentKey) && paid.paymentMandate.transaction_id.length === 43);
   }
 
   await ask('s3', 'მიყიდე შაქარი');
@@ -84,8 +108,9 @@ try {
   await ask('s4', 'მიყიდე ბრინჯი', 3); // ответ, сообщение о возврате, предложение замены
   got = await fresh();
   const rice = got.find((p) => p.productId === 'p6');
-  check('товара нет: деньги вернулись',
-    !!rice && (await api('GET', `${CONTROL}/purchases/${rice.purchaseId}`, owner)).status === 'refunded', show(got));
+  const riceNow = rice && await api('GET', `${CONTROL}/purchases/${rice.purchaseId}`, owner);
+  check('товара нет: деньги вернулись по подписанной квитанции возврата',
+    riceNow?.status === 'refunded' && riceNow.refundReceipt?.operation === 'refund', show(got));
   check('агент предложил замену', /ბასმატი/.test(await lastReply('s4')));
 
   await ask('s5', 'მიყიდე ზეთი');
