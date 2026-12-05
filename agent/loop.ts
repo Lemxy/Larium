@@ -14,6 +14,7 @@ export type Purchase = {
 const REASONS: Record<string, string> = {
   category_not_allowed: 'ეს კატეგორია ნებადართული არ არის',
   suspicious_description: 'პროდუქტის აღწერაში საეჭვო ტექსტია, გადახდა დაიბლოკა',
+  hidden_text: 'პროდუქტის აღწერაში დამალული ტექსტია, გადახდა დაიბლოკა',
   mandate_expired: 'მანდატის ვადა ამოიწურა',
   no_mandate: 'მანდატი ჯერ არ არის დაყენებული',
   out_of_stock: 'პროდუქტი მარაგში არ არის',
@@ -30,7 +31,7 @@ export const gel = (tetri: number) => `${(tetri / 100).toFixed(2)} ₾`;
 export function describe(p: Purchase): string {
   const texts: Record<string, string> = {
     paid: `გადახდილია, ${gel(p.total)}.`,
-    needs_confirmation: `${gel(p.total)} ლიმიტზე მეტია. ველოდები შვილის დადასტურებას.`,
+    needs_confirmation: `${p.reasonCode === 'unusual_quantity' ? 'რაოდენობა უჩვეულოდ დიდია' : `${gel(p.total)} ლიმიტზე მეტია`}. ველოდები შვილის დადასტურებას.`,
     paying: 'გადახდა მუშავდება.',
     failed: 'ბანკმა გადახდა უარყო. თანხა არ ჩამოიჭრა.',
     refunding: 'პროდუქტი აღარ არის, თანხა ბრუნდება.',
@@ -52,6 +53,13 @@ export function explain(p: Purchase, offers: Offer[]): string {
   const cheapest = others[0].price >= chosen.price ? 'ეს ყველაზე იაფია' : 'ეს ყველაზე იაფი არ არის';
   const list = others.slice(0, 3).map((o) => `${o.name} (${shop(o)}) ${gel(o.price)}`).join('; ');
   return `მაღაზია „${shop(chosen)}“. შევადარე ${others.length + 1} ვარიანტი, მაღაზიები: ${shops}. ${cheapest}. სხვები: ${list}.${delivery}`;
+}
+
+// Потолок цены из слов пользователя («150 ლარამდე», «არაუმეტეს 150 ლარის») держит код: модель иногда его забывает.
+// shortcut: только цифры и эти две формы; сумма словами остаётся на инструкции модели.
+export function priceCap(text: string): number | null {
+  const found = text.match(/(\d+(?:[.,]\d+)?)\s*(?:ლარამდე|₾-?მდე)/) ?? text.match(/არაუმეტეს\s+(\d+(?:[.,]\d+)?)\s*(?:ლარ|₾)/);
+  return found ? Math.round(Number(found[1].replace(',', '.')) * 100) : null;
 }
 
 // Даты в запросе («до пятницы») модель считает по этому списку.
@@ -112,6 +120,7 @@ export async function runTurn(options: {
     return { reply: lines.length ? lines.join('\n') : modelText, purchases: list };
   };
   const allowed = new Set(tools.map((t) => t.function.name));
+  const cap = priceCap(options.messages.filter((m) => m.role === 'user').at(-1)?.content ?? '');
 
   for (let step = 0; step < 10; step++) {
     let answer: Awaited<ReturnType<Llm>>;
@@ -138,6 +147,10 @@ ${UNFINISHED}` };
         const args = JSON.parse(call.function.arguments);
         // requestId задаёт код, а не модель: повторный вызов в том же ходе не купит второй раз.
         if (name === 'request_purchase') {
+          const offer = offers.find((o) => o.shopId === args.shopId && o.productId === args.productId);
+          if (cap !== null && !(offer && offer.price * args.quantity <= cap)) {
+            throw new Error(`blocked: the user's maximum is ${cap} tetri. Search first and request only a product within it.`);
+          }
           args.requestId = createHash('sha256').update(`${turnId}:${args.shopId}:${args.productId}`).digest('hex').slice(0, 40);
         }
         result = await callTool(name, args);

@@ -8,7 +8,7 @@ categories, expiry date. Anything above the limit waits for the child's confirma
 without any LLM checks every payment and writes an audit log.
 
 National AI Hackathon 2026 (GAIA), Agentic Payments and AI E-commerce.
-Tracks: 01 Mandates & Human Control, 04 Georgian Shopping Agent.
+Tracks: 01 Mandates & Human Control, 02 Agent Security, 04 Georgian Shopping Agent.
 
 ## The problem
 
@@ -61,7 +61,8 @@ The API between parts is in [API.md](API.md).
    expired, suspicious text in name or description, category allowed, in stock, delivery date before the
    deadline, then the shop's and the agent's signatures against the live price. Any failure means `rejected`;
    no human can override it.
-4. Then limits: above the per-purchase limit or the remaining budget means `needs_confirmation`.
+4. Then limits: above the per-purchase limit or the remaining budget, or more than 3 pieces of one item,
+   means `needs_confirmation`.
    The child confirms with a signature from their device, or rejects. On confirm, control fetches the product
    again and refuses if the price changed or the shop's checkout (valid 1 hour) expired.
 5. Otherwise control calls `payment` with a reference to the closed mandate; `payment` sends a TBC transfer and
@@ -179,6 +180,29 @@ than the TBC sandbox.
   with a receipt signed by `payment/`.
 - **Declined payment:** status `failed`, budget not spent, the parent is told the money was not taken.
 
+## Agent Firewall
+
+`control/firewall.ts` is plain code with named rules. It checks the incoming data (product text) and the
+agent's action before any payment. Each rule answers `pass`, `hold` (the child must confirm) or `block` (nobody
+can override). The child sees the result of every rule next to each purchase.
+
+| Attack | Rule | Result |
+|---|---|---|
+| Command hidden in a product description, in English, Russian or Georgian | `injection` | block |
+| Invisible or text-direction characters, Latin and Cyrillic letters mixed in one word | `hidden_text` | block |
+| Agent talked into buying 10 pieces that still fit the limit | `quantity` | hold |
+| Agent picks a product above the maximum price the user wrote | agent code, before control | not requested |
+| Expensive item or budget exhausted | `limit` | hold |
+| Prescription medicine or a category outside the mandate | `category` | block |
+| Price or item changed between the shop and control | `shop_signature` | block |
+| Request from an agent without the key named in the mandate | `agent_signature` | block |
+
+The price cap from the user's words is checked in `agent/loop.ts` (tests in `agent/loop.test.ts`), only for
+amounts written in digits. The attacks on text, quantity, limit and category are tests in `control/firewall.test.ts`; the signature
+attacks are in `control/control.test.ts`. The text rules are a list of known patterns, so new wording can get
+past them; the structural defences (price, category and recipient never come from the model, limits, signatures)
+do not depend on them. Splitting one large purchase into several turns is limited only by the budget.
+
 ## Trade-offs and known limitations
 
 - The child's signing key lives in one browser. A new device or cleared site data means no key: today the fix is
@@ -190,7 +214,7 @@ than the TBC sandbox.
   process could technically read `.env`. In production each service would run in its own container.
 - Saving a new or edited mandate starts spending from zero.
 - The delivery deadline is checked only if the model passes `deliverBy`; the system prompt asks it to.
-- The injection filter is a short list of patterns, see the main defence above.
+- The injection filter is a list of known patterns, see Agent Firewall above.
 - Prices are compared per item, ignoring pack size. Replacements are searched by the first word of the name.
 - After a restart, a purchase can stay `paying` if control stopped before calling `payment/`. Chats and the
   list of watched purchases live in memory.

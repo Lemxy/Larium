@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { calendar, explain, runTurn, type Tool } from './loop.ts';
+import { calendar, explain, priceCap, runTurn, type Tool } from './loop.ts';
 
 const tool = (name: string): Tool => ({ type: 'function', function: { name, parameters: {} } });
 const call = (name: string, args: string) => ({ id: 'c', function: { name, arguments: args } });
@@ -93,4 +93,23 @@ test('модель упала после покупки: покупка не т�
   assert.match(result.reply, /ვერ დავასრულე/);
   assert.deepEqual(result.purchases.map((p) => p.purchaseId), ['x']);
   assert.doesNotMatch(sent, /long-jws/);
+});
+
+test('потолок цены из слов пользователя: дороже него заявка не уходит', async () => {
+  assert.equal(priceCap('მიყიდე ყურსასმენი 150 ლარამდე'), 15000);
+  assert.equal(priceCap('არაუმეტეს 12,50 ლარის ჩაი'), 1250);
+  assert.equal(priceCap('მიყიდე 2 კგ შაქარი'), null);
+  const buy = (productId: string) => call('request_purchase', `{"shopId":"s","productId":"${productId}","quantity":1}`);
+  const replies = [{ tool_calls: [call('search_products', '{"q":"n"}')] }, { tool_calls: [buy('dear'), buy('ok')] }, { content: 'done' }];
+  const requested: string[] = [];
+  await runTurn({
+    llm: async () => replies.shift()!,
+    callTool: async (name, args) => {
+      if (name === 'search_products') return '{"products":[{"shopId":"s","productId":"dear","name":"n","category":"household","price":22000},{"shopId":"s","productId":"ok","name":"n","category":"household","price":9000}]}';
+      requested.push(args.productId);
+      return '{}';
+    },
+    tools: [tool('search_products'), tool('request_purchase')], messages: [{ role: 'user', content: '150 ლარამდე' }], turnId: 't',
+  });
+  assert.deepEqual(requested, ['ok']);
 });

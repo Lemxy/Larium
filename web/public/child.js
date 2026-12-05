@@ -8,7 +8,7 @@ const STATUS = {
 };
 const REASON = {
   over_limit: 'ლიმიტზე მეტია', category_not_allowed: 'კატეგორია არ არის ნებადართული',
-  suspicious_description: 'საეჭვო ტექსტი აღწერაში', mandate_expired: 'მანდატის ვადა ამოიწურა', no_mandate: 'მანდატი არ არის',
+  hidden_text: 'დამალული ტექსტი აღწერაში', unusual_quantity: 'ბევრი რაოდენობა', suspicious_description: 'საეჭვო ტექსტი აღწერაში', mandate_expired: 'მანდატის ვადა ამოიწურა', no_mandate: 'მანდატი არ არის',
   out_of_stock: 'მარაგში აღარ არის', product_changed: 'ფასი შეიცვალა', owner_rejected: 'თქვენ უარი თქვით',
   delivery_too_late: 'ვადაში ვერ მოიტანენ', declined: 'ბანკმა უარყო',
   bad_checkout: 'მაღაზიის ხელმოწერა არასწორია', bad_payment_mandate: 'აგენტის ხელმოწერა არასწორია',
@@ -121,6 +121,29 @@ function renderMandate(m) {
   for (const c of f.querySelectorAll('[name=categories]')) c.checked = m.categories.includes(c.value);
 }
 
+const RULE = {
+  mandate: 'მანდატი დაყენებულია', mandate_date: 'მანდატის ვადა', hidden_text: 'დამალული სიმბოლოები',
+  injection: 'ბრძანება პროდუქტის ტექსტში', category: 'ნებადართული კატეგორია', stock: 'მარაგი', delivery: 'მიტანის ვადა',
+  shop_signature: 'მაღაზიის ხელმოწერა', agent_signature: 'აგენტის ხელმოწერა', limit: 'ლიმიტი და ბიუჯეტი', quantity: 'რაოდენობა',
+};
+const VERDICT = { pass: 'გავლილია', hold: 'საჭიროა შვილი', block: 'დაბლოკილია' };
+const opened = new Set(); // какие отчёты firewall раскрыты, чтобы перерисовка их не закрывала
+
+function report(p) {
+  const box = el('details', undefined, 'checks');
+  if (!p.checks?.length) return box;
+  box.open = opened.has(p.purchaseId);
+  box.addEventListener('toggle', () => opened[box.open ? 'add' : 'delete'](p.purchaseId));
+  const list = el('ul');
+  list.append(...p.checks.map((c) => {
+    const li = el('li', undefined, `check-${c.verdict}`);
+    li.append(el('span', RULE[c.rule] ?? c.rule), el('b', VERDICT[c.verdict]));
+    return li;
+  }));
+  box.append(el('summary', 'შემოწმებები'), list);
+  return box;
+}
+
 function renderPurchases(list) {
   const pending = list.filter((p) => p.status === 'needs_confirmation');
   $('pending-empty').hidden = pending.length > 0;
@@ -131,7 +154,8 @@ function renderPurchases(list) {
     $('pending').replaceChildren(...pending.map((p) => {
     const li = el('li', undefined, 'stamp');
     const head = el('p', undefined, 'stamp-head');
-    head.append(el('strong', p.product.name), el('span', ` ${gel(p.total)} ₾`, 'stamp-sum'));
+    head.append(el('strong', p.quantity > 1 ? `${p.product.name} × ${p.quantity}` : p.product.name), el('span', ` ${gel(p.total)} ₾`, 'stamp-sum'));
+    const flag = el('span', p.reasonCode === 'unusual_quantity' ? 'ბევრი რაოდენობა' : 'ლიმიტზე მეტი', 'stamp-flag');
     const why = el('p', `${p.product.shopName ?? p.shopId}. აგენტის მიზეზი: ${p.reason || 'არ არის'}`, 'stamp-why');
     const yes = el('button', 'გადახდა', 'btn-confirm');
     const no = el('button', 'უარი', 'btn-reject');
@@ -148,17 +172,22 @@ function renderPurchases(list) {
     no.addEventListener('click', act('reject'));
     const actions = el('div', undefined, 'stamp-actions');
     actions.append(yes, no);
-    li.append(head, why, actions);
+    li.append(flag, head, why, report(p), actions);
     return li;
   }));
   }
 
+  const rows = list.map((p) => `${p.purchaseId}:${p.status}`).join();
+  if (rows === renderPurchases.rows) return;
+  renderPurchases.rows = rows;
   $('purchase-rows').replaceChildren(...list.slice().reverse().map((p) => {
     products.set(p.purchaseId, p.product.name);
     const tr = el('tr');
     const st = el('td', STATUS[p.status] ?? p.status, `status status-${p.status}`);
     if (p.reasonCode && p.status !== 'needs_confirmation') st.append(el('small', REASON[p.reasonCode] ?? p.reasonCode));
-    tr.append(el('td', p.product.name), el('td', p.product.shopName ?? p.shopId), el('td', `${gel(p.total)} ₾`, 'num'), st);
+    const name = el('td', p.quantity > 1 ? `${p.product.name} × ${p.quantity}` : p.product.name);
+    if (p.checks?.length) name.append(report(p));
+    tr.append(name, el('td', p.product.shopName ?? p.shopId), el('td', `${gel(p.total)} ₾`, 'num'), st);
     return tr;
   }));
 }

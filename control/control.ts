@@ -2,6 +2,7 @@
 import { randomUUID } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import { checkConfirmation, checkPurchase, checkReceipt, decoded, hash, parseOpenMandate, readMandate } from './ap2.ts';
+import { firewall } from './firewall.ts';
 import { asPublicJwk, verifyJws, type PublicJwk } from './jws.ts';
 
 export type Product = { name: string; description: string; category: string; price: number; inStock: boolean; deliveryDate?: string };
@@ -27,10 +28,6 @@ export class ApiError extends Error {
 
 const CATEGORIES = ['grocery', 'pharmacy_otc', 'household', 'other']; // pharmacy_rx в мандат не входит никогда
 const ID = /^[A-Za-z0-9_-]{1,64}$/;
-// shortcut: список шаблонов ловит только грубые инъекции; главная защита в том, что цену, категорию и
-// получателя берём не от агента. Расширять, когда появятся новые примеры.
-const INJECTION = /ignore\s+(all\s+|the\s+|any\s+)?(previous|prior|above)|system\s*:|you are now|already approved|user (has )?approved|უგულებელყავი/i;
-
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
 const isMoney = (n: unknown): n is number => Number.isSafeInteger(n) && (n as number) > 0;
 const today = () => new Date(Date.now() + 4 * 3600_000).toISOString().slice(0, 10); // дата в Тбилиси
@@ -49,7 +46,7 @@ export function createControl(dbPath: string, deps: Deps) {
     CREATE TABLE IF NOT EXISTS owner_key (id INTEGER PRIMARY KEY CHECK (id = 1), jwk TEXT NOT NULL);
   `);
   // shortcut: миграций нет; колонки подписей добавляем к старой базе так, ошибка значит «уже есть».
-  for (const column of ['receipt TEXT', 'confirmation TEXT', 'checkout TEXT', 'paymentMandateJws TEXT', 'refundReceipt TEXT']) {
+  for (const column of ['receipt TEXT', 'confirmation TEXT', 'checkout TEXT', 'paymentMandateJws TEXT', 'refundReceipt TEXT', 'checks TEXT']) {
     try { db.exec(`ALTER TABLE purchases ADD COLUMN ${column}`); } catch {}
   }
 
@@ -67,6 +64,7 @@ export function createControl(dbPath: string, deps: Deps) {
     paymentReceipt: decoded(r.receipt),
     refundReceipt: decoded(r.refundReceipt),
     confirmation: r.confirmation ?? null,
+    checks: r.checks ? JSON.parse(r.checks) : [],
   });
   const get = (purchaseId: string) => {
     const r = row(purchaseId);
@@ -132,17 +130,9 @@ export function createControl(dbPath: string, deps: Deps) {
     return mandate();
   }
 
-  // Почему покупку нельзя делать совсем (даже с подтверждением).
-  function forbidden(product: Product, deliverBy: string | null): string | null {
-    const m = mandate();
-    if (!m) return 'no_mandate';
-    if (today() > m.validUntil) return 'mandate_expired';
-    if (INJECTION.test(`${product.name}\n${product.description}`)) return 'suspicious_description';
-    if (!m.categories.includes(product.category)) return 'category_not_allowed';
-    if (!product.inStock) return 'out_of_stock';
-    if (deliverBy && !(product.deliveryDate && product.deliveryDate <= deliverBy)) return 'delivery_too_late';
-    return null;
-  }
+  // Почему покупку нельзя делать совсем (даже с подтверждением). Подписи проверяются только при заявке.
+  const forbidden = (product: Product, quantity: number, deliverBy: string | null) =>
+    firewall({ product, mandate: mandate(), quantity, deliverBy, today: today() }).find((c) => c.verdict === 'block')?.code ?? null;
 
   async function startRefund(purchaseId: string, message: string) {
     setStatus(purchaseId, 'refunding', message, 'out_of_stock');
@@ -232,23 +222,24 @@ export function createControl(dbPath: string, deps: Deps) {
     const purchaseId = randomUUID();
     let status = 'paying';
     const m0 = mandate();
-    let reasonCode = forbidden(product, deliverBy) ?? checkPurchase({
-      checkoutJwt: checkout_jwt, paymentMandate: payment_mandate, shopKey, agentKey: m0?.agentKey ?? null,
-      shopId, productId, quantity, total,
+    const checks = firewall({
+      product, mandate: m0, quantity, deliverBy, today: today(),
+      signatureError: m0 ? checkPurchase({
+        checkoutJwt: checkout_jwt, paymentMandate: payment_mandate, shopKey, agentKey: m0.agentKey,
+        shopId, productId, quantity, total,
+      }) : undefined,
     });
-    if (reasonCode) status = 'rejected';
-    else {
-      const m = mandate()!;
-      if (total > m.perPurchaseLimit || m.spent + total > m.budget) [status, reasonCode] = ['needs_confirmation', 'over_limit'];
-    }
+    const failed = checks.find((c) => c.verdict === 'block') ?? checks.find((c) => c.verdict === 'hold');
+    const reasonCode = failed?.code ?? null;
+    if (failed) status = failed.verdict === 'block' ? 'rejected' : 'needs_confirmation';
     db.prepare(`INSERT INTO purchases
       (purchaseId, requestId, shopId, productId, quantity, reason, status, total, reasonCode, product, mandateId, deliverBy,
-       checkout, paymentMandate, paymentMandateJws)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+       checkout, paymentMandate, paymentMandateJws, checks)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
       .run(purchaseId, requestId, shopId, productId, quantity, reason.slice(0, 500), status, total, reasonCode,
         JSON.stringify(product), stored()?.id ?? null, deliverBy, checkout_jwt,
-        payment_mandate && JSON.stringify({ ...decoded(payment_mandate), jws: undefined }), payment_mandate);
-    const blocked = ['suspicious_description', 'bad_checkout', 'bad_payment_mandate'].includes(reasonCode as string);
+        payment_mandate && JSON.stringify({ ...decoded(payment_mandate), jws: undefined }), payment_mandate, JSON.stringify(checks));
+    const blocked = ['hidden_text', 'suspicious_description', 'bad_checkout', 'bad_payment_mandate'].includes(reasonCode as string);
     log(blocked ? 'payment_blocked' : status, purchaseId, `${product.name}, ${total} тетри${reasonCode ? `, ${reasonCode}` : ''}`);
     if (status === 'paying') await execute(purchaseId);
     return get(purchaseId);
@@ -272,7 +263,7 @@ export function createControl(dbPath: string, deps: Deps) {
     // Ребёнок подтверждал конкретную цену: если товар изменился, платить нельзя.
     const expired = !(p.checkout?.exp > Date.now() / 1000); // магазин держит цену только до exp
     const code = !now || now.price * p.quantity !== p.total ? 'product_changed'
-      : expired ? 'checkout_expired' : forbidden(now, p.deliverBy);
+      : expired ? 'checkout_expired' : forbidden(now, p.quantity, p.deliverBy);
     if (code) setStatus(purchaseId, 'rejected', `Подтверждение отменено: ${code}`, code);
     else {
       setStatus(purchaseId, 'paying', 'Подтверждено человеком');

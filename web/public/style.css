@@ -204,11 +204,18 @@ section h2 { font-size: clamp(1.5rem, 2.4vw, 2rem); }
 
 .stamps { list-style: none; margin: 0; padding: 0; display: grid; gap: 18px; }
 .stamp { background: var(--kraft); padding: 18px; position: relative; box-shadow: var(--tag-shadow); }
-.stamp::after {
-  content: 'ლიმიტზე მეტი'; position: absolute; top: -12px; right: 16px; transform: rotate(4deg);
+.stamp-flag {
+  position: absolute; top: -12px; right: 16px; transform: rotate(4deg);
   color: var(--stamp); background: var(--stamp-bg); border: 2px solid var(--stamp);
   padding: 0 10px; font: 800 .75rem/1.6 var(--text); letter-spacing: .06em;
 }
+.checks { font-size: .85rem; margin: 6px 0 10px; }
+.checks summary { cursor: pointer; font-weight: 600; }
+.checks ul { list-style: none; margin: 6px 0 0; padding: 6px 10px; background: var(--paper); border: 1px solid var(--ink); }
+.checks li { display: flex; justify-content: space-between; gap: 12px; padding: 2px 0; }
+.check-pass b { font-weight: 400; color: var(--muted); }
+.check-hold b { color: var(--blue); }
+.check-block { color: var(--stamp); }
 .stamp-head { margin: 0; font-size: 1.2rem; font-weight: 800; }
 .stamp-sum { font: 400 1.8rem var(--price); }
 .stamp-why { margin: 4px 0 12px; }

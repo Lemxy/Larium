@@ -26,7 +26,8 @@ MCP-сервер с инструментами `search_products`, `request_purch
 ## Безопасность
 
 - Чтение (`GET /mandate`, `/purchases`, `/events`) требует `OWNER_TOKEN` или `AGENT_TOKEN`.
-- Подозрительный текст в описании товара: `rejected`, `suspicious_description`, событие `payment_blocked`.
+- Подозрительный текст в описании товара: `rejected`, `suspicious_description` (команды) или `hidden_text`
+  (невидимые символы, подмена букв), событие `payment_blocked`.
 - Модель выбирает только `shopId`, `productId`, `quantity`. Цену и получателя фиксирует подпись магазина
   (`checkout_jwt`), закрытый мандат над ней подписывает ключ агента из `cnf`; категорию и живую цену `control`
   берёт у магазина сам. Текст из описания товара на сумму и получателя не влияет.
@@ -109,8 +110,8 @@ MCP-сервер с инструментами `search_products`, `request_purch
 
 | `status` | Значение |
 |---|---|
-| `needs_confirmation` | дороже лимита или остатка бюджета, ждём ребёнка |
-| `rejected` | причина в `reasonCode`: `no_mandate`, `mandate_expired`, `suspicious_description`, `category_not_allowed`, `out_of_stock`, `delivery_too_late`, `bad_checkout`, `bad_payment_mandate`; при подтверждении ещё `product_changed`, `checkout_expired`, `owner_rejected` |
+| `needs_confirmation` | ждём ребёнка: `over_limit` (дороже лимита или остатка) или `unusual_quantity` (больше 3 штук) |
+| `rejected` | причина в `reasonCode`: `no_mandate`, `mandate_expired`, `hidden_text`, `suspicious_description`, `category_not_allowed`, `out_of_stock`, `delivery_too_late`, `bad_checkout`, `bad_payment_mandate`; при подтверждении ещё `product_changed`, `checkout_expired`, `owner_rejected` |
 | `paying` | платёж отправлен |
 | `paid` | оплачено, заказ принят |
 | `failed` | банк отклонил, деньги не списаны |
