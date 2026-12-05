@@ -1,0 +1,126 @@
+# Формат API (ЧЕРНОВИК, не согласован)
+
+## Общее
+
+- HTTP + JSON. Порты: `web` 3000, `shops` 4001, `agent` 4002, `control` 4003, `payment` 4004.
+- Деньги: целые тетри (`15000` = 150 GEL). Даты: ISO 8601.
+- Ошибка: код 4xx/5xx и `{"error": {"code": "...", "message": "..."}}`.
+- Категории: `grocery`, `pharmacy_otc`, `household`, `pharmacy_rx` (всегда вне мандата), `other`.
+
+Кто кого вызывает:
+
+```
+web     -> agent    чат
+web     -> control  мандат, подтверждение, журнал
+agent   -> shops    поиск (только чтение)
+agent   -> control  заявка на покупку
+control -> shops    проверка товара, заказ
+control -> payment  платёж, возврат
+shops   -> control  callback: товара нет
+payment -> control  callback: статус платежа
+```
+
+MCP-сервер с инструментами `search_products`, `request_purchase`, `get_purchase` живёт в `agent/`
+и оборачивает HTTP. Партнёру MCP делать не нужно.
+
+## Безопасность
+
+- Чтение (`GET /mandate`, `/purchases`, `/events`) требует `OWNER_TOKEN` или `AGENT_TOKEN`.
+- Подозрительный текст в описании товара: `rejected`, `suspicious_description`, событие `payment_blocked`.
+- Агент передаёт только `shopId`, `productId`, `quantity`. Цену, категорию и получателя `control`
+  берёт сам из магазина и своих настроек. Текст из описания товара на сумму и получателя не влияет.
+- Менять мандат и подтверждать покупку может только запрос с `Authorization: Bearer <OWNER_TOKEN>`.
+  Это токен ребёнка, у `agent` его нет.
+- `agent -> control`: `AGENT_TOKEN`. `shops -> control`: `SHOP_TOKEN`.
+  `control <-> payment`: `INTERNAL_TOKEN`. Все токены в `.env`.
+
+## shops (зона 0APL)
+
+`GET /products?q=<текст>&category=<категория>`
+
+```json
+{"products": [{
+  "shopId": "shop1", "productId": "p42", "name": "წიწიბურა 1 კგ", "description": "...",
+  "category": "grocery", "price": 650, "inStock": true, "deliveryDate": "2026-12-08"
+}]}
+```
+
+`GET /products/{shopId}/{productId}` возвращает один товар в том же виде.
+
+`POST /orders` `{"purchaseId", "shopId", "productId", "quantity"}` -> `{"orderId", "status": "accepted"}`.
+Повтор с тем же `purchaseId` не создаёт второй заказ.
+
+Если товара не оказалось: `POST control/callbacks/shop`
+`{"purchaseId", "orderId", "status": "out_of_stock"}`.
+
+## control (зона Lemxy)
+
+`GET /mandate`, `PUT /mandate` (только `OWNER_TOKEN`)
+
+```json
+{"budget": 30000, "perPurchaseLimit": 15000,
+ "categories": ["grocery", "pharmacy_otc", "household"], "validUntil": "2026-12-31",
+ "spent": 650}
+```
+
+`spent` только для чтения.
+
+`POST /purchases` (агент)
+
+```json
+{"requestId": "uuid", "shopId": "shop1", "productId": "p42", "quantity": 1, "reason": "почему выбран"}
+```
+
+Ответ и `GET /purchases/{id}`:
+
+```json
+{"purchaseId": "...", "status": "needs_confirmation", "total": 650,
+ "reasonCode": "over_limit", "product": {}}
+```
+
+Повтор с тем же `requestId` возвращает ту же покупку.
+
+| `status` | Значение |
+|---|---|
+| `needs_confirmation` | дороже лимита или остатка бюджета, ждём ребёнка |
+| `rejected` | причина в `reasonCode`: категория, срок мандата, нет в наличии, изменилась цена, отказ |
+| `paying` | платёж отправлен |
+| `paid` | оплачено, заказ принят |
+| `failed` | банк отклонил, деньги не списаны |
+| `refunding` | товара нет, идёт возврат |
+| `refunded` | деньги вернулись |
+
+`POST /purchases/{id}/confirm`, `POST /purchases/{id}/reject` (только `OWNER_TOKEN`).
+
+`GET /purchases` список для сайта.
+
+`GET /events?after=<id>` audit log и уведомления:
+
+```json
+{"events": [{"id": 17, "at": "2026-12-05T14:00:00Z", "type": "payment_blocked",
+  "purchaseId": "...", "message": "..."}]}
+```
+
+## agent (зона Lemxy)
+
+`POST /chat` `{"sessionId", "message"}` -> `{"ok": true}`
+
+`GET /chat/{sessionId}/messages?after=<id>`
+
+```json
+{"messages": [{"id": 3, "role": "agent", "text": "...", "purchaseId": "..."}]}
+```
+
+Сайт опрашивает раз в 1-2 секунды. Так агент может сам написать о возврате и предложить замену.
+
+## payment (зона Lemxy, сайту и магазинам не нужен)
+
+`POST /payments` `{"purchaseId", "amount", "description"}`. `purchaseId` идёт в `transferExternalId`.
+Платёж и возврат отвечают `{"status": "success" | "failed" | "pending"}`.
+Для `pending` потом приходит `POST control/callbacks/payment`
+`{"purchaseId", "operation": "payment" | "refund", "status"}`.
+`POST /payments/{purchaseId}/refund`, `GET /payments/{purchaseId}`, `GET /balance`.
+
+## Позже
+
+Пополнение через Solana: описать после того, как заработает основной сценарий.

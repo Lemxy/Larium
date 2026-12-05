@@ -40,6 +40,13 @@
 5. Платёж: отдельный сервис, мандат в духе AP2. Оплата покупок через TBC sandbox, пополнение через
    Solana Devnet, callbacks о статусе и возвраты.
 
+## Стек
+
+- Весь проект на TypeScript, включая `web/` и `shops/`. Node запускает `.ts` напрямую.
+- База: SQLite через встроенный `node:sqlite`. Каталоги магазинов в JSON.
+- Модель агента: Groq, `openai/gpt-oss-120b`, ключ `GROQ_API_KEY` в `.env`.
+- Тесты: встроенный `node:test`. Переменные окружения перечислены в `.env.example`.
+
 ## Оплата через TBC
 
 - Используем TBC Business Integration Services (BIS), тестовая среда `https://test-api.tbcbank.ge`.

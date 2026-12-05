@@ -1,0 +1,9 @@
+{
+  "name": "control",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "start": "node --env-file=../.env server.ts",
+    "test": "node --test"
+  }
+}
