@@ -60,11 +60,14 @@ MCP-сервер с инструментами `search_products`, `request_purch
 
 ## web
 
-Сайт отдаёт `/` (чат мамы) и `/child` (панель ребёнка) и проксирует `/api/*`. `OWNER_TOKEN` хранит сервер сайта.
+Сайт отдаёт `/` (витрина и чат мамы) и `/child` (панель ребёнка) и проксирует `/api/*`. `OWNER_TOKEN` хранит сервер сайта.
 `POST /api/login` `{"password"}` ставит cookie `sid` (HttpOnly, SameSite=Strict). Без неё закрыты
 `/api/mandate`, `/api/purchases`, `/api/purchases/{id}/confirm|reject`, `/api/events`.
 Тоже только после входа: `GET /api/session` (проверка входа) и `GET /api/agent-key` (ключ агента для `cnf`).
-`/api/chat` и `/api/chat/{sessionId}/messages` открыты. Запросы кроме GET только с `content-type: application/json`.
+`/api/chat` и `/api/chat/{sessionId}/messages` открыты.
+Тоже открыты для витрины мамы: `GET /api/products?q=` (каталог `shops`) и `GET /api/limits` ->
+`{"mandate": true, "perPurchaseLimit", "remaining", "categories", "validUntil"}` или `{"mandate": false}`: только лимиты из мандата, без покупок и подписей.
+Сайт ходит в `shops` по `SHOPS_URL`. Запросы кроме GET только с `content-type: application/json`.
 
 ## control
 

@@ -5,36 +5,82 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Larium</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Noto+Sans+Georgian:wght@400;600&family=Noto+Serif+Georgian:wght@600;900&display=swap">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Noto+Sans+Georgian:wght@400;600;800;900&family=Permanent+Marker&display=swap">
 <link rel="stylesheet" href="/assets/style.css">
 <script type="module" src="/assets/chat.js"></script>
+<script type="module" src="/assets/translate.js"></script>
+<script type="module" src="/assets/shop.js"></script>
 </head>
-<body class="chat-page">
+<body class="shop-page">
 <header class="masthead">
-  <span class="brand">Larium</span>
+  <a class="sign" href="/" aria-label="Larium, მთავარი"><span class="sign-ka">ლარიუმი</span><span class="sign-en">LARIUM</span></a>
+  <p class="tagline">ვეძებ სამ მაღაზიაში და ვყიდულობ იაფს</p>
+  <ul class="limits" id="limits" aria-label="შვილის ლიმიტები">
+    <li>შვილის ლიმიტი ერთ შესყიდვაზე: <b id="limit-one">...</b></li>
+    <li>ბიუჯეტიდან დარჩა: <b id="limit-left">...</b></li>
+  </ul>
   <a class="switch" href="/child">შვილის პანელი</a>
 </header>
-<main class="chat-layout">
-  <section class="intro">
-    <h1>რა გჭირდებათ?</h1>
-    <p class="lede">დაწერეთ ქართულად. ვეძებ სამ მაღაზიაში, ვირჩევ იაფს და ვიხდი შვილის ლიმიტის ფარგლებში.
-      თუ მეტი ღირს, ჯერ შვილს ვკითხავ.</p>
-    <p class="examples-label">მაგალითად:</p>
-    <ul class="examples">
-      <li><button type="button">წიწიბურა და წნევის წამალი გამითავდა</button></li>
-      <li><button type="button">მიყიდე სარეცხი ფხვნილი</button></li>
-      <li><button type="button">რა ხდება ჩემს შეკვეთაზე?</button></li>
-    </ul>
-  </section>
-  <section class="tape" aria-label="საუბარი">
-    <ol id="messages" class="slips" aria-live="polite"></ol>
-    <p id="status" class="tape-status" role="status"></p>
-    <form id="composer" class="composer">
-      <label for="message" class="visually-hidden">შეტყობინება</label>
-      <textarea id="message" rows="2" maxlength="1000" placeholder="მაგ.: პური და ჩაი" required></textarea>
-      <button type="submit">გაგზავნა</button>
+<p class="strip">სატესტო ვერსია: მაღაზიები, ფასები და მიტანა გამოგონილია.</p>
+
+<div class="shop-layout">
+  <main class="catalog">
+    <form class="search" id="search" role="search">
+      <label for="q"><h1>რა გჭირდებათ?</h1></label>
+      <div class="search-row">
+        <input id="q" type="search" placeholder="მაგ.: პური, ჩაი, პარაცეტამოლი" autocomplete="off">
+        <button type="submit" class="btn-blue">მოძებნე</button>
+      </div>
     </form>
-  </section>
-</main>
+    <div class="filters" id="filters" role="group" aria-label="კატეგორია">
+      <button type="button" data-cat="" aria-pressed="true">ყველა</button>
+      <button type="button" data-cat="grocery" aria-pressed="false">სურსათი</button>
+      <button type="button" data-cat="pharmacy" aria-pressed="false">აფთიაქი</button>
+      <button type="button" data-cat="household" aria-pressed="false">საყოფაცხოვრებო</button>
+    </div>
+
+    <section aria-labelledby="tags-title">
+      <div class="section-head">
+        <h2 id="tags-title">ყველაზე იაფი სამ მაღაზიაში</h2>
+        <p>თითო ნივთს ვაჩვენებ იქ, სადაც ყველაზე იაფია</p>
+      </div>
+      <ul class="tags" id="tags"></ul>
+      <p class="empty" id="tags-empty" hidden>ვერაფერი ვიპოვე. სცადეთ სხვა სიტყვა ან მომწერეთ ჩატში.</p>
+    </section>
+
+    <section aria-labelledby="shops-title">
+      <h2 id="shops-title">მაღაზიები</h2>
+      <ul class="shops" id="shops"></ul>
+    </section>
+  </main>
+
+  <aside class="side">
+    <section class="box cart" aria-labelledby="cart-title">
+      <h2 id="cart-title">კალათა</h2>
+      <p class="note" id="cart-empty">ჯერ ცარიელია. აირჩიეთ ფასის ბარათიდან.</p>
+      <ul class="cart-lines" id="cart-lines"></ul>
+      <p class="cart-row"><span>მოიტანენ</span><b id="cart-when">-</b></p>
+      <p class="cart-total"><span>სულ</span><b id="cart-total">0.00 ₾</b></p>
+      <button type="button" class="btn-blue btn-wide" id="buy" disabled>ყიდვა</button>
+      <p class="note">ყიდულობს აგენტი. ლიმიტზე მეტს ჯერ შვილი ადასტურებს.</p>
+    </section>
+
+    <section class="box chat" aria-labelledby="chat-title">
+      <h2 id="chat-title">ან უბრალოდ მომწერეთ</h2>
+      <ul class="examples">
+        <li><button type="button">პური და ჩაი გამითავდა</button></li>
+        <li><button type="button">წიწიბურა და წნევის წამალი გამითავდა</button></li>
+        <li><button type="button">რა ხდება ჩემს შეკვეთაზე?</button></li>
+      </ul>
+      <ol id="messages" class="slips" aria-live="polite"></ol>
+      <p id="status" class="tape-status" role="status"></p>
+      <form id="composer" class="composer">
+        <label for="message">შეტყობინება</label>
+        <textarea id="message" rows="3" maxlength="1000" placeholder="დაწერეთ ქართულად" required></textarea>
+        <button type="submit">გაგზავნა</button>
+      </form>
+    </section>
+  </aside>
+</div>
 </body>
 </html>

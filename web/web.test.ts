@@ -14,10 +14,13 @@ async function setup() {
   const seen: { url: string; method: string; auth?: string }[] = [];
   const upstream = createServer((req, res) => {
     seen.push({ url: req.url!, method: req.method!, auth: req.headers.authorization });
-    res.writeHead(200, { 'content-type': 'application/json' }).end('{"ok":true}');
+    const body = req.url === '/mandate'
+      ? { budget: 30000, spent: 5000, perPurchaseLimit: 5000, categories: ['grocery'], validUntil: '2026-12-31', signature: 'jws', ownerKey: {} }
+      : { ok: true };
+    res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(body));
   });
   const up = await listen(upstream);
-  const web = createWeb({ agentUrl: up, controlUrl: up, ownerToken: 'owner-secret', childPassword: 'pw' });
+  const web = createWeb({ agentUrl: up, controlUrl: up, shopsUrl: up, ownerToken: 'owner-secret', childPassword: 'pw' });
   const url = await listen(web);
   const call = (path: string, init: RequestInit = {}) => fetch(url + path, init);
   const json = (method: string, body: unknown, cookie = '') =>
@@ -56,6 +59,16 @@ test('после входа запросы идут в control с токеном
       ['PUT', '/mandate', 'Bearer owner-secret'],
       ['GET', '/key', undefined],
     ]);
+  } finally { close(); }
+});
+
+test('витрина мамы без входа: каталог и только лимиты из мандата', async () => {
+  const { seen, call, close } = await setup();
+  try {
+    assert.equal((await call('/api/products?q=x')).status, 200);
+    assert.deepEqual(await (await call('/api/limits')).json(),
+      { mandate: true, perPurchaseLimit: 5000, remaining: 25000, categories: ['grocery'], validUntil: '2026-12-31' });
+    assert.deepEqual(seen.map((s) => [s.method, s.url, s.auth]), [['GET', '/products?q=x', undefined], ['GET', '/mandate', 'Bearer owner-secret']]);
   } finally { close(); }
 });
 

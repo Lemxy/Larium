@@ -6,7 +6,7 @@ import { createServer, type IncomingMessage } from 'node:http';
 import { extname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-type Options = { agentUrl: string; controlUrl: string; ownerToken: string; childPassword: string };
+type Options = { agentUrl: string; controlUrl: string; shopsUrl: string; ownerToken: string; childPassword: string };
 
 const TYPES: Record<string, string> = {
   '.html': 'text/html; charset=utf-8', '.css': 'text/css; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.svg': 'image/svg+xml',
@@ -36,7 +36,7 @@ async function readBody(req: IncomingMessage): Promise<string> {
   return text;
 }
 
-export function createWeb({ agentUrl, controlUrl, ownerToken, childPassword }: Options) {
+export function createWeb({ agentUrl, controlUrl, shopsUrl, ownerToken, childPassword }: Options) {
   if (!ownerToken || !childPassword) throw new Error('Нужны OWNER_TOKEN и CHILD_PASSWORD');
   const sessions = new Set<string>(); // shortcut: сессии ребёнка в памяти, после перезапуска войти заново
   const same = (a: string, b: string) => {
@@ -78,6 +78,15 @@ export function createWeb({ agentUrl, controlUrl, ownerToken, childPassword }: O
       const chat = path.match(/^\/api\/chat\/([A-Za-z0-9_-]{1,64})\/messages$/);
       if (req.method === 'GET' && chat) return void await forward(`${agentUrl}/chat/${chat[1]}/messages${url.search}`, 'GET');
       if (req.method === 'POST' && path === '/api/chat') return void await forward(`${agentUrl}/chat`, 'POST', await readBody(req));
+      // Витрина мамы: каталог открыт, из мандата только лимиты для подписей на ценниках, без истории покупок.
+      if (req.method === 'GET' && path === '/api/products') return void await forward(`${shopsUrl}/products${url.search}`, 'GET');
+      if (req.method === 'GET' && path === '/api/limits') {
+        const r = await fetch(`${controlUrl}/mandate`, { headers: { authorization: `Bearer ${ownerToken}` }, signal: AbortSignal.timeout(10_000), redirect: 'error' });
+        if (!r.ok) throw new Error(`control ${r.status}`);
+        const m = await r.json();
+        if (!m) return void json(200, { mandate: false });
+        return void json(200, { mandate: true, perPurchaseLimit: m.perPurchaseLimit, remaining: Math.max(0, m.budget - m.spent), categories: m.categories, validUntil: m.validUntil });
+      }
 
       if (req.method === 'POST' && path === '/api/login') {
         let password = '';
@@ -115,7 +124,7 @@ export function createWeb({ agentUrl, controlUrl, ownerToken, childPassword }: O
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const env = process.env;
   createWeb({
-    agentUrl: env.AGENT_URL ?? 'http://localhost:4002', controlUrl: env.CONTROL_URL ?? 'http://localhost:4003',
+    agentUrl: env.AGENT_URL ?? 'http://localhost:4002', controlUrl: env.CONTROL_URL ?? 'http://localhost:4003', shopsUrl: env.SHOPS_URL ?? 'http://localhost:4001',
     ownerToken: env.OWNER_TOKEN ?? '', childPassword: env.CHILD_PASSWORD ?? '',
   }).listen(Number(env.WEB_PORT) || 3000, env.WEB_HOST ?? '127.0.0.1', () => console.log('web: http://localhost:3000'));
 }

@@ -19,7 +19,7 @@ function render(m) {
   text.textContent = m.text;
   li.append(who, text);
   list.append(li);
-  li.scrollIntoView({ block: 'end', behavior: 'smooth' });
+  li.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
 }
 
 async function poll() {
