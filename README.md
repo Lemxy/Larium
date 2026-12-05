@@ -11,6 +11,10 @@ National AI Hackathon 2026 (GAIA), Agentic Payments and AI E-commerce.
 Tracks: 01 Mandates & Human Control, 02 Agent Security, 04 Georgian Shopping Agent,
 05 Post-purchase Refunds & Disputes.
 
+**The two roles.** The site names them by what they do: **Buyer** (მყიდველი), the parent who orders, and
+**Payer** (გადამხდელი), the adult son or daughter who pays, sets the limits and confirms. In this README and in
+the code, "parent" means the Buyer and "child" means the Payer, an adult.
+
 ## The problem
 
 Many Georgian families have a child working abroad and parents at home. Money arrives by transfer or in cash.
@@ -46,7 +50,7 @@ flowchart LR
   parent([Parent: chat in Georgian]) --> web
   child([Child: mandate, confirm, audit log]) --> web
   web["web/: site server"] -->|POST /chat| agent
-  web -->|OWNER_TOKEN, after child's password| control
+  web -->|OWNER_TOKEN, after child's login| control
   subgraph agent["agent/ (LLM)"]
     loop[DeepSeek tool loop] -->|stdio| mcp[MCP server]
   end
@@ -57,13 +61,16 @@ flowchart LR
   payment -->|status callback| control
   shops -->|out_of_stock callback| control
   payment --> tbc[(TBC BIS sandbox)]
+  child -->|Solana Pay QR, test USDC| devnet[(Solana Devnet)]
+  mcp -->|find top-up by reference| devnet
+  payment -->|re-check before credit| devnet
 ```
 
 | Service | Port | What it does |
 |---|---|---|
 | `agent/` | 4002 | Chat API. Runs the model loop; tools are reached only through its own MCP server (`agent/mcp.ts`). |
 | `control/` | 4003 | Holds the mandate, decides `paying` / `needs_confirmation` / `rejected`, starts payments, refunds, audit log. |
-| `payment/` | 4004 | Transfers through TBC BIS sandbox, idempotency, status polling, refunds. |
+| `payment/` | 4004 | Transfers through TBC BIS sandbox, idempotency, status polling, refunds. Virtual family balance and Solana Pay top-ups on Devnet. |
 | `shops/` | 4001 | Three fictional shops (two markets, one pharmacy) from `shops/catalog.json`, orders, out-of-stock callback. |
 | `web/` | 3000 | Parent's shop page with price tags, cart and chat at `/`, child's panel at `/child` (mandate, confirm, purchases, audit log). Holds `OWNER_TOKEN` server-side. |
 
@@ -94,9 +101,15 @@ The API between parts is in [API.md](API.md).
 
 - Model: `deepseek-flash` (DeepSeek API), OpenAI-compatible tool calling, temperature 0, thinking mode off.
   The call lives in one function in `agent/agent.ts`, so the provider can be swapped there.
-- Tools (MCP, `@modelcontextprotocol/sdk`, stdio): `search_products`, `request_purchase`, `get_purchase`.
+- Tools (MCP, `@modelcontextprotocol/sdk`, stdio): `search_products`, `request_purchase`, `get_purchase`,
+  `request_topup`, `check_topup`.
   The chat service is the MCP client; the MCP server is the only path from the agent to shops and control.
   It has no access to `payment/`.
+- **Solana top-up.** When a purchase fails with `insufficient_funds`, the model calls `request_topup` (code does it if
+  the model forgets) and the child gets a Solana Pay request. `check_topup` is the agent's own Devnet work: it finds
+  the transaction by `reference` (`getSignaturesForAddress`), checks recipient, token and amount (`getTransaction`)
+  and only then hands the signature to control. After `payment/` credits the balance, the agent retries the failed
+  purchases itself; they still go through every control check. Mandate limits stay in control, not on chain.
 - The model handles the Georgian request, splits it into items, turns "until Friday" into a date (the code gives
   it a calendar in Tbilisi time) and picks the cheapest suitable product in stock across shops.
 - Code, not the model, writes everything about money: status lines, amounts in GEL and the comparison
@@ -164,10 +177,11 @@ customer authentication is the child's confirmation, and deferred or recurring p
 | Bank transfers | Real calls to **TBC BIS sandbox** (`test-api.tbcbank.ge`): OAuth client credentials, `POST /bab/v1/transfers/single`, status checks. The sandbox itself returns mocked answers. |
 | Bank decline | **Mocked.** The sandbox accepts any amount, so `DEMO_DECLINE_AMOUNT` makes `payment/` treat one amount as declined without calling the bank. |
 | Refund | A reverse transfer from the shop's test account to the family's. Real sandbox call, but a real refund would be the merchant's job. |
-| Balance | `GET /balance` shows a different sandbox test account: the sandbox does not return the family account's balance. |
+| Family balance | **Mocked.** A virtual GEL balance in `payment/` (`MOCK_START_BALANCE` plus top-ups, minus payments, plus refunds), because the sandbox does not return the family account's balance. A purchase the balance cannot cover is refused before the bank (`insufficient_funds`). |
 | Payment callbacks | BIS has no callbacks, so `payment/` polls transfer status and calls control itself. |
 | Shops | **Mocked.** Fictional shops in `shops/catalog.json`, illustrative prices. Rice is set to go out of stock after an order, to show the refund. |
-| Solana top-up | **Not implemented yet.** Planned: a Solana Pay request with a unique reference, paid in Devnet USDC, found and checked by the agent. |
+| Solana top-up | **Real on Devnet**, never mainnet. `payment/` creates a Solana Pay transfer request with a unique `reference`; the child pays test USDC (Circle's Devnet mint) with Phantom or Solflare by scanning the QR in the panel. The agent itself finds the transaction by `reference` over Devnet JSON-RPC and checks recipient, token and amount; `payment/` checks it again before crediting. |
+| USDC to GEL exchange | **Mocked.** A fixed rate of 2.70 GEL per USDC in `payment/solana.ts`. A real product would need a licensed exchange provider here. |
 
 No real money, real cards or production keys are used. `payment/` refuses to start with any bank URL other
 than the TBC sandbox.
@@ -175,8 +189,11 @@ than the TBC sandbox.
 ## Security and stability
 
 - **The child's token never reaches a browser.** The site server keeps `OWNER_TOKEN`; the child's panel opens
-  only after `CHILD_PASSWORD` and uses an `HttpOnly`, `SameSite=Strict` cookie. The parent's chat cannot confirm
-  purchases. Non-GET requests must be JSON, so another page cannot post to the site. Static files come from a fixed list.
+  only after the child signs in. The parent's chat cannot confirm purchases. Non-GET requests must be JSON, so another page cannot post to the site. Static files come from a fixed list.
+- **Accounts.** The parent registers first and gets an 8-character code; the child can register only with that
+  code, which links the two. Passwords are stored as salted scrypt hashes in `web/web.db`. Sessions use
+  `HttpOnly`, `SameSite=Strict` cookies, one per role. The shop needs the parent's login, the panel the child's.
+  The code, the linked account and sign-out are on the profile page (`/profile`, `/child/profile`).
 - **The agent cannot pay.** It has no bank keys and no owner token; it reaches control only with
   `AGENT_TOKEN`, which can request purchases and read statuses, and every request also needs the agent's
   signature with the key named in the mandate's `cnf`. Changing the mandate and confirming need `OWNER_TOKEN`
@@ -191,7 +208,8 @@ than the TBC sandbox.
   Control checks the budget and inserts the purchase without an `await` in between, so parallel requests
   cannot overspend together.
 - **Unknown outcome is not failure.** A timeout leaves the purchase `paying`; `payment/` later finds the
-  transfer by its external id and sends a callback. Money is never marked as not taken when it might have been.
+  transfer by its external id and sends a callback. Every final outcome is also repeated as a callback until
+  control accepts it, so a purchase is not stuck in `paying` when control stopped waiting for `payment/`. Money is never marked as not taken when it might have been.
 - **Price changed while waiting** for the child: the confirmation does not pay.
 - **Signatures** (see the table above): the mandate and confirmations need the child's device key, a purchase
   needs the shop's signed checkout and the agent's signed closed mandate, and it becomes `paid` or `refunded` only
@@ -230,8 +248,7 @@ do not depend on them. Splitting one large purchase into several turns is limite
   child to review. The refund starts only with a signature from the child's device (`ge.larium.refund.1`), or the
   child declines. A person judges the photo; there is no automatic image inspection, and delivery is not tracked
   by itself. The parent's chat messages are not part of the dossier.
-- The parent's page has no login, so whoever opens it sees the last orders (names and statuses) and can open a
-  dispute. A dispute moves no money.
+- The parent sees the last orders (names and statuses) and can open a dispute. A dispute moves no money.
 
 ## Trade-offs and known limitations
 
@@ -249,13 +266,15 @@ do not depend on them. Splitting one large purchase into several turns is limite
 - After a restart, a purchase can stay `paying` if control stopped before calling `payment/`. Chats and the
   list of watched purchases live in memory.
 - A transfer the bank never finds stays `pending`; this needs manual review.
-- If the shop does not answer an order, control refunds, although the shop might have accepted it.
+- If the shop does not answer an order, control refunds (`order_failed`), although the shop might have accepted it.
 - No real database migrations: new columns are added to an old database on start, nothing else changes.
 - The shop's signed checkout is valid for 1 hour: a confirmation later than that is refused (`checkout_expired`),
   the parent asks again.
-- The parent's chat has no login: whoever opens the site can write to the agent (spending is still bound by
-  the mandate). All services listen on 127.0.0.1; to put the site online, add a password in the reverse proxy.
-- Child sessions live in memory: after a restart the child logs in again.
+- One installation serves one family (one parent, one child): mandate, purchases and the journal are shared.
+  The first person to open a fresh site can register as the parent. There is no password change or recovery,
+  and no per-address limit on login attempts, only a delay. All services listen on 127.0.0.1.
+- The agent service itself has no login; the site is the only door for the browser.
+- Sessions live in memory: after a restart both sign in again.
 - The site loads its fonts from Google Fonts; offline it falls back to Sylfaen.
 - Georgian reply templates were not checked by a native speaker.
 - The agent retries a few times when the DeepSeek API is busy (429, 500, 503); chat text goes to that external API.
@@ -271,18 +290,24 @@ app with the products "BIS - Accounts - Test" and "BIS - Transfers - Test".
 
 ```sh
 cd agent && npm install && cd ..
+cd web && npm install && cd ..
 cp .env.example .env
 ```
 
 The agent's signing key is created on the first start in `agent/agent-key.pem` (git-ignored; `AGENT_KEY_FILE`
 changes the path). Fill `.env`: `TBC_BASE_URL=https://test-api.tbcbank.ge`, the app's Key and Secret as `TBC_CLIENT_ID` and
 `TBC_CLIENT_SECRET`, `DEEPSEEK_API_KEY`, four different random strings for `OWNER_TOKEN`, `AGENT_TOKEN`,
-`SHOP_TOKEN`, `INTERNAL_TOKEN`, a `CHILD_PASSWORD` for the child's panel, and optionally `DEMO_DECLINE_AMOUNT=1313`
+`SHOP_TOKEN`, `INTERNAL_TOKEN`, and optionally `DEMO_DECLINE_AMOUNT=1313`
 (the price of sugar in the mock shop).
+
+Solana top-up (Devnet only): set `SOLANA_RECIPIENT` to the address of a Devnet wallet you control (it receives
+the top-ups; no private key is needed). `MOCK_START_BALANCE` is the family's starting balance in tetri (default 50000);
+set it low, for example `1000`, to show a top-up. The payer needs a wallet (Phantom or Solflare) switched to Devnet,
+test USDC from faucet.circle.com (Solana Devnet) and a little devnet SOL for fees from faucet.solana.com.
 
 ```sh
 npm test       # unit and HTTP tests, no network, no .env needed
-npm start      # all services; open http://localhost:3000 (parent) and http://localhost:3000/child (child)
+npm start      # all services; open http://localhost:3000, register the parent, then the child with the parent's code
 npm run e2e    # full run with real DeepSeek and TBC sandbox, checks every scenario, exit code 1 on failure
 ```
 
@@ -290,7 +315,7 @@ npm run e2e    # full run with real DeepSeek and TBC sandbox, checks every scena
 a mandate without the child's key refused, a closed mandate signed by another key blocked, prescription medicine refused, purchase above the limit (a confirmation
 with a wrong key refused, then confirmed by the child), signed receipt, bank decline, out of stock after
 payment with refund and replacement offer, injection in a product description, delivery too late, status of an
-earlier purchase.
+earlier purchase, a dispute refunded with the child's signature.
 
 The API can also be driven by hand (set the mandate on the child's page first: it must be signed):
 
@@ -312,4 +337,4 @@ web/      site server and pages (no build step, plain JS)
 shops/    mock shops and catalog.json
 ```
 
-Team: Lemxy (code), 0APL (design).
+Team: Lemxy.

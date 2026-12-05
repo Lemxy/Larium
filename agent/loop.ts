@@ -19,7 +19,7 @@ const REASONS: Record<string, string> = {
   no_mandate: 'მანდატი ჯერ არ არის დაყენებული',
   out_of_stock: 'პროდუქტი მარაგში არ არის',
   product_changed: 'ფასი ან პროდუქტი შეიცვალა',
-  owner_rejected: 'შვილმა უარი თქვა',
+  owner_rejected: 'გადამხდელმა უარი თქვა',
   delivery_too_late: 'მითითებულ ვადაში ვერ მოიტანენ',
   bad_checkout: 'მაღაზიის ხელმოწერა არასწორია, გადახდა დაიბლოკა',
   bad_payment_mandate: 'აგენტის ხელმოწერა არასწორია, გადახდა დაიბლოკა',
@@ -31,7 +31,7 @@ export const gel = (tetri: number) => `${(tetri / 100).toFixed(2)} ₾`;
 export function describe(p: Purchase): string {
   const texts: Record<string, string> = {
     paid: `გადახდილია, ${gel(p.total)}.`,
-    needs_confirmation: `${p.reasonCode === 'unusual_quantity' ? 'რაოდენობა უჩვეულოდ დიდია' : `${gel(p.total)} ლიმიტზე მეტია`}. ველოდები შვილის დადასტურებას.`,
+    needs_confirmation: `${p.reasonCode === 'unusual_quantity' ? 'რაოდენობა უჩვეულოდ დიდია' : `${gel(p.total)} ლიმიტზე მეტია`}. ველოდები გადამხდელის დადასტურებას.`,
     paying: 'გადახდა მუშავდება.',
     failed: 'ბანკმა გადახდა უარყო. თანხა არ ჩამოიჭრა.',
     refunding: 'პროდუქტი აღარ არის, თანხა ბრუნდება.',
@@ -42,8 +42,19 @@ export function describe(p: Purchase): string {
     texts.refunding = 'საჩივარი მიღებულია, თანხა ბრუნდება.';
     texts.refunded = 'საჩივარი მიღებულია. თანხა დაბრუნდა.';
   }
+  if (p.reasonCode === 'insufficient_funds') texts.failed = 'ოჯახის ბალანსზე თანხა არ კმარა. თანხა არ ჩამოიჭრა.';
+  if (p.reasonCode === 'order_failed') {
+    texts.refunding = 'მაღაზიამ შეკვეთა ვერ მიიღო, თანხა ბრუნდება.';
+    texts.refunded = 'მაღაზიამ შეკვეთა ვერ მიიღო. თანხა დაბრუნდა.';
+  }
   return `${p.product.name}: ${texts[p.status] ?? p.status}`;
 }
+
+export type Topup = { reference: string; amount: number; usdc: number; status: string; signature?: string | null };
+export const topupText = (t: Topup) =>
+  `გადამხდელს გავუგზავნე ბალანსის შევსების მოთხოვნა: ${gel(t.amount)} = ${t.usdc / 1_000_000} USDC (Solana Devnet). თანხის მოსვლისთანავე ყიდვას თავად გავაგრძელებ.`;
+export const creditedText = (t: Topup, resumed: boolean) =>
+  `ბალანსი შეივსო: ${gel(t.amount)}. გადამხდელის ტრანზაქცია ვიპოვე Solana Devnet-ში და თანხა შევამოწმე.${resumed ? ' ვაგრძელებ ყიდვას.' : ''}`;
 
 // Объяснение выбора считает код по результатам поиска, чтобы цифры не были выдуманы.
 export function explain(p: Purchase, offers: Offer[]): string {
@@ -84,13 +95,19 @@ deliverBy (YYYY-MM-DD) in request_purchase and choose a product that arrives in 
 still request the cheapest suitable one with deliverBy: control refuses it and the user learns why.
 If the user names a maximum price, never request a product above it, even if only dearer ones arrive in time.
 Search with the singular form of the Georgian word.
-In request_purchase, write reason in one short plain English sentence (the child reads it before confirming).
+In request_purchase, write reason in one short plain Georgian sentence (the child reads it before confirming).
 If the user asks about the status of an earlier purchase, call get_purchase with its id.
+If request_purchase returns status failed with reasonCode insufficient_funds, the family balance is too low:
+call request_topup once with amount equal to the total of those purchases. Do not retry the purchase yourself:
+after the child pays, the system finds the payment and continues the purchase.
+If the user asks whether the child paid a top-up, call check_topup with its reference.
 Report only what the tools returned. Prices from tools are in tetri; tell the user GEL (divide by 100).
 Your final reply must list EVERY item with its outcome: paid, waiting for the child's confirmation,
 rejected (say why), payment failed (say that money was not taken) or not found.`;
 
-const UNFINISHED = 'ვერ დავასრულე დავალება. გთხოვთ, შეამოწმოთ ჟურნალი.';
+// Журнал видит только ребёнок, поэтому маму отправляем в её «ჩემი შეკვეთები»: там видно, что уже куплено.
+export const CHECK_ORDERS = 'სანამ ხელახლა სცდით, ნახეთ „ჩემი შეკვეთები“.';
+const UNFINISHED = `ვერ დავასრულე დავალება. ${CHECK_ORDERS}`;
 
 // Модели отдаём только нужное для выбора: подписи и описания только раздувают запрос.
 function forModel(data: any, raw: string): string {
@@ -105,23 +122,33 @@ function forModel(data: any, raw: string): string {
 
 export async function runTurn(options: {
   llm: Llm; callTool: CallTool; tools: Tool[]; messages: Message[]; turnId: string;
-}): Promise<{ reply: string; purchases: Purchase[] }> {
+}): Promise<{ reply: string; purchases: Purchase[]; topups: Topup[] }> {
   const { llm, callTool, tools, turnId } = options;
   const messages = [...options.messages];
   const purchases = new Map<string, Purchase>();
   const offers: Offer[] = [];
+  const topups: Topup[] = [];
   const found = new Map<string, Offer[]>(); // запрос -> что нашлось, чтобы ни один товар не пропал из ответа
+  // Сравниваем только с тем, что нашёл тот же поиск: иначе гречку сравнили бы с хлебом из соседнего запроса.
+  const rivals = (p: Purchase) => {
+    const same = new Map<string, Offer>();
+    for (const xs of found.values()) {
+      if (xs.some((o) => o.shopId === p.shopId && o.productId === p.productId)) for (const o of xs) same.set(`${o.shopId}/${o.productId}`, o);
+    }
+    return [...same.values()];
+  };
   const done = (modelText: string) => {
     const list = [...purchases.values()];
     const bought = (o: Offer) => list.some((p) => p.shopId === o.shopId && p.productId === o.productId);
     const seen = (xs: Offer[]) => xs.slice().sort((a, b) => a.price - b.price).slice(0, 3)
       .map((o) => `${o.name} (${o.shopName ?? o.shopId}) ${gel(o.price)}${o.deliveryDate ? `, მიტანა ${o.deliveryDate}` : ''}`).join('; ');
     const lines = [
-      ...list.map((p) => [describe(p), ['paid', 'paying', 'needs_confirmation'].includes(p.status) ? explain(p, offers) : ''].filter(Boolean).join('\n')),
+      ...list.map((p) => [describe(p), ['paid', 'paying', 'needs_confirmation'].includes(p.status) ? explain(p, rivals(p)) : ''].filter(Boolean).join('\n')),
+      ...topups.map(topupText),
       ...[...found].filter(([q, xs]) => !xs.some(bought) && !list.some((p) => p.product.name.includes(q)))
         .map(([q, xs]) => xs.length ? `„${q}“: ვიპოვე, მაგრამ არ ვიყიდე. ვნახე: ${seen(xs)}.` : `„${q}“: ვერ მოვძებნე.`),
     ];
-    return { reply: lines.length ? lines.join('\n') : modelText, purchases: list };
+    return { reply: lines.length ? lines.join('\n') : modelText, purchases: list, topups };
   };
   const allowed = new Set(tools.map((t) => t.function.name));
   const cap = priceCap(options.messages.filter((m) => m.role === 'user').at(-1)?.content ?? '');
@@ -149,6 +176,7 @@ ${UNFINISHED}` };
       try {
         if (!allowed.has(name)) throw new Error('unknown tool');
         const args = JSON.parse(call.function.arguments);
+        if (name === 'request_topup' && topups.length) throw new Error('blocked: a top-up was already requested in this turn');
         // requestId задаёт код, а не модель: повторный вызов в том же ходе не купит второй раз.
         if (name === 'request_purchase') {
           const offer = offers.find((o) => o.shopId === args.shopId && o.productId === args.productId);
@@ -160,6 +188,7 @@ ${UNFINISHED}` };
         result = await callTool(name, args);
         const data = JSON.parse(result);
         if (data.purchaseId) purchases.set(data.purchaseId, data);
+        if (name === 'request_topup' && data.reference) topups.push(data);
         for (const o of data.products ?? []) {
           if (!offers.some((x) => x.shopId === o.shopId && x.productId === o.productId)) offers.push(o);
         }

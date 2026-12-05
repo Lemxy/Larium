@@ -1,10 +1,12 @@
 // MCP-сервер агента: единственный путь агента к магазинам и к контролю. К payment доступа нет.
+// В Solana Devnet агент ходит сам, но только читает: ищет транзакцию пополнения по reference.
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { createPrivateKey } from 'node:crypto';
 import { z } from 'zod';
 import { closedPaymentMandate } from '../control/ap2.ts';
 import { decodeJws, signJws } from '../control/jws.ts';
+import { ADDRESS, devnet, findTransfer } from '../payment/solana.ts';
 
 const shops = process.env.SHOPS_URL ?? 'http://localhost:4001';
 const control = process.env.CONTROL_URL ?? 'http://localhost:4003';
@@ -58,5 +60,24 @@ server.registerTool('get_purchase', {
   description: 'Get the current status of a purchase.',
   inputSchema: { purchaseId: id },
 }, async ({ purchaseId }) => call(`${control}/purchases/${purchaseId}`));
+
+server.registerTool('request_topup', {
+  description: 'Ask the child (payer) to top up the family balance with a Solana Pay request (test USDC on Devnet). '
+    + 'Use it when request_purchase returned reasonCode insufficient_funds. amount is in tetri and must cover the failed purchases.',
+  inputSchema: { amount: z.number().int().min(100).max(100_000) },
+}, async ({ amount }) => call(`${control}/topups`, { amount }));
+
+server.registerTool('check_topup', {
+  description: 'Check whether the child paid a top-up: finds the Solana Devnet transaction by its reference and checks the amount.',
+  inputSchema: { reference: z.string().regex(ADDRESS) },
+}, async ({ reference }) => {
+  const res = await call(`${control}/topups/${reference}`);
+  const t = JSON.parse(res.content[0].text);
+  if (res.isError || t.status !== 'pending') return res;
+  // Агент сам находит транзакцию по reference и сверяет получателя, токен и сумму; payment перепроверит её перед зачислением.
+  const found = await findTransfer(devnet, { reference, recipient: t.recipient, mint: t.mint, usdc: t.usdc });
+  if ('error' in found) return { content: [{ type: 'text' as const, text: JSON.stringify({ reference, status: 'pending', devnet: found.error }) }] };
+  return call(`${control}/topups/${reference}/confirm`, { signature: found.signature });
+});
 
 await server.connect(new StdioServerTransport());

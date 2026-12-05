@@ -47,6 +47,15 @@ test('обрыв связи: pending, затем поиск по externalId и �
   assert.deepEqual(events.map((e) => [e.operation, e.status]), [['payment', 'success']]);
 });
 
+test('итог сразу известен, но control мог не дождаться ответа: callback всё равно приходит, один раз', async () => {
+  const { payments, events } = setup({}, 1313);
+  assert.equal(await payments.pay('p1', 650, 'x'), 'success');
+  assert.equal(await payments.pay('p2', 1313, 'x'), 'failed');
+  await payments.poll();
+  await payments.poll();
+  assert.deepEqual(events.map((e) => [e.purchaseId, e.status, !!e.receipt]), [['p1', 'success', true], ['p2', 'failed', true]]);
+});
+
 test('квитанция подписана ключом payment: успех и отказ, с reference закрытого мандата', async () => {
   const { payments } = setup({}, 1313);
   await payments.pay('p1', 650, 'x', 'ref-1');

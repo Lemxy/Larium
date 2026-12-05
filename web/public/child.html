@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Larium: შვილის პანელი</title>
+<title>Larium: გადამხდელის პანელი</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Noto+Sans+Georgian:wght@400;600;800;900&family=Permanent+Marker&display=swap">
 <link rel="stylesheet" href="/assets/style.css">
@@ -13,21 +13,13 @@
 <body class="child-page">
 <header class="masthead">
   <a class="sign" href="/" aria-label="Larium, მთავარი"><span class="sign-ka">ლარიუმი</span><span class="sign-en">LARIUM</span></a>
-  <p class="tagline">შვილის პანელი: ლიმიტები და დადასტურება</p>
-  <a class="switch" href="/">დედის მაღაზია</a>
+  <p class="tagline">გადამხდელის პანელი: ლიმიტები და დადასტურება</p>
+  <a class="switch" href="/">მყიდველის მაღაზია</a>
+  <a class="profile-btn" href="/child/profile">პროფილი</a>
 </header>
 <p class="strip">სატესტო ვერსია: მაღაზიები, ფასები და მიტანა გამოგონილია.</p>
 
-<form id="login" class="login" hidden>
-  <h1>შვილის პანელი</h1>
-  <p class="lede">აქ ადგენთ ლიმიტებს და ადასტურებთ ძვირ შესყიდვებს.</p>
-  <label for="password">პაროლი</label>
-  <input id="password" type="password" autocomplete="current-password" required>
-  <button type="submit">შესვლა</button>
-  <p id="login-error" class="error" role="alert"></p>
-</form>
-
-<main id="panel" class="ledger" hidden>
+<main id="panel" class="ledger">
   <section class="mandate">
     <h1>მანდატი</h1>
     <div class="meter">
@@ -37,7 +29,7 @@
     </div>
     <p id="device-note" class="error" hidden>ეს მოწყობილობა არ არის რეგისტრირებული: აქედან ვერც მანდატს შეცვლით, ვერც გადახდას დაადასტურებთ.</p>
     <form id="mandate-form" class="mandate-form">
-      <label>თვიური ბიუჯეტი, ₾ <input name="budget" type="number" min="0.01" step="0.01" required></label>
+      <label>ბიუჯეტი მანდატის ვადამდე, ₾ <input name="budget" type="number" min="0.01" step="0.01" required></label>
       <label>ერთი შესყიდვის ლიმიტი, ₾ <input name="perPurchaseLimit" type="number" min="0.01" step="0.01" required></label>
       <fieldset>
         <legend>კატეგორიები</legend>
@@ -58,6 +50,10 @@
     <h2 id="pending-title">ელოდება თქვენს დადასტურებას</h2>
     <ol id="pending" class="stamps"></ol>
     <p id="pending-empty" class="note">ახლა არაფერი.</p>
+    <h2 class="cases-title">ოჯახის ბალანსი</h2>
+    <p class="meter-figure"><span id="balance">0.00</span><small> ₾ ბალანსზე</small></p>
+    <p class="note">ბალანსი ვირტუალურია. აგენტი შევსებას ითხოვს, როცა თანხა არ კმარა: გადაიხდით ტესტური USDC-ით Solana Devnet-ში, კურსი პირობითია.</p>
+    <ol id="topups" class="stamps topups"></ol>
     <h2 class="cases-title">საჩივრები</h2>
     <ol id="disputes" class="stamps"></ol>
     <p id="disputes-empty" class="note">საჩივარი არ არის.</p>

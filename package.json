@@ -5,6 +5,6 @@
   "scripts": {
     "start": "node run.ts",
     "e2e": "node agent/e2e.ts",
-    "test": "node --test env.test.ts control/control.test.ts control/firewall.test.ts control/jws.test.ts payment/payment.test.ts agent/loop.test.ts shops/shops.test.ts web/web.test.ts"
+    "test": "node --test env.test.ts control/control.test.ts control/firewall.test.ts control/jws.test.ts payment/payment.test.ts payment/solana.test.ts agent/loop.test.ts shops/shops.test.ts web/web.test.ts"
   }
 }

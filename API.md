@@ -13,14 +13,16 @@
 web     -> agent    чат, ключ агента для cnf
 web     -> control  мандат, подтверждение, журнал
 agent   -> shops    поиск, подписанная корзина (POST /checkout)
-agent   -> control  заявка на покупку с checkout_jwt и закрытым мандатом
+agent   -> control  заявка на покупку с checkout_jwt и закрытым мандатом; запрос и подтверждение пополнения
+agent   -> Solana   Devnet JSON-RPC, только чтение: поиск транзакции пополнения по reference
+payment -> Solana   Devnet JSON-RPC: перепроверка транзакции перед зачислением
 control -> shops    проверка товара, ключ магазина, заказ
-control -> payment  платёж, возврат, ключ payment
+control -> payment  платёж, возврат, ключ payment, баланс, пополнения
 shops   -> control  callback: товара нет
 payment -> control  callback: статус платежа с квитанцией
 ```
 
-MCP-сервер с инструментами `search_products`, `request_purchase`, `get_purchase` живёт в `agent/`
+MCP-сервер с инструментами `search_products`, `request_purchase`, `get_purchase`, `request_topup`, `check_topup` живёт в `agent/`
 и оборачивает HTTP.
 
 ## Безопасность
@@ -62,14 +64,17 @@ MCP-сервер с инструментами `search_products`, `request_purch
 ## web
 
 Сайт отдаёт `/` (витрина и чат мамы) и `/child` (панель ребёнка) и проксирует `/api/*`. `OWNER_TOKEN` хранит сервер сайта.
-`POST /api/login` `{"password"}` ставит cookie `sid` (HttpOnly, SameSite=Strict). Без неё закрыты
-`/api/mandate`, `/api/purchases`, `/api/purchases/{id}/confirm|reject`, `/api/events`.
-Тоже только после входа: `GET /api/session` (проверка входа) и `GET /api/agent-key` (ключ агента для `cnf`).
-`/api/chat` и `/api/chat/{sessionId}/messages` открыты.
-Открыты для мамы: `GET /api/orders` (последние 6 оплаченных: название, количество, статус) и
-`POST /api/orders/{id}/problem` (жалоба). После входа: `/api/purchases/{id}/dossier|refund|dispute-decline`.
-Тоже открыты для витрины мамы: `GET /api/products?q=` (каталог `shops`) и `GET /api/limits` ->
+Аккаунты (одна установка = одна семья, таблица `users` в `web/web.db`):
+`POST /api/register` `{"role": "parent"|"child", "login", "password", "code"}` -> `{"role"}` и cookie. Ребёнку `code`
+родителя обязателен. Ошибки: `bad_code`, `parent_exists`, `child_exists`, `login_taken`, `bad_login`, `weak_password`.
+`POST /api/login` `{"login", "password"}` -> `{"role"}`, ошибка `wrong_password`. `POST /api/logout` `{"role"}`.
+`GET /api/me/parent` -> `{"login", "code", "child"}`, `GET /api/me/child` -> `{"login", "parent"}`.
+Cookie `sid_parent` и `sid_child` (HttpOnly, SameSite=Strict). Страницы `/`, `/profile` (родитель) и `/child`, `/child/profile` (ребёнок) без своей cookie ведут на `/login`.
+Только родитель: `/api/chat`, `/api/chat/{sessionId}/messages`, `GET /api/orders` (последние 6 оплаченных: `purchaseId`,
+название, количество, статус, статус жалобы `dispute` или `null`), `POST /api/orders/{id}/problem` (жалоба), `GET /api/products?q=` (каталог `shops`) и `GET /api/limits` ->
 `{"mandate": true, "budget", "perPurchaseLimit", "remaining", "categories", "validUntil"}` или `{"mandate": false}`: только лимиты из мандата, без покупок и подписей.
+Только ребёнок: `/api/mandate`, `/api/purchases`, `/api/purchases/{id}/confirm|reject|dossier|refund|dispute-decline`,
+`/api/events`, `GET /api/agent-key` (ключ агента для `cnf`).
 Сайт ходит в `shops` по `SHOPS_URL`. Запросы кроме GET только с `content-type: application/json`.
 
 ## control
@@ -86,6 +91,7 @@ MCP-сервер с инструментами `search_products`, `request_purch
 с четырьмя ограничениями и `cnf.jwk`, ключом агента из `GET agent/key`), подписанный ES256 ключом ребёнка. `key` (публичный, EC P-256) нужен только в первый раз:
 он регистрируется и дальше не меняется. `iat` нового мандата больше, чем у действующего. Новый мандат: `spent` с нуля.
 `GET` отвечает четырьмя полями выше, а также `spent`, `ap2` (документ), `signature` (JWS), `ownerKey` и `agentKey`.
+Нужна хотя бы одна категория, `perPurchaseLimit` не больше `budget`.
 Ошибки: `bad_key`, `bad_signature` (403), `bad_mandate`, `stale_mandate` (409).
 
 `POST /purchases` (агент)
@@ -116,8 +122,8 @@ MCP-сервер с инструментами `search_products`, `request_purch
 | `rejected` | причина в `reasonCode`: `no_mandate`, `mandate_expired`, `hidden_text`, `suspicious_description`, `category_not_allowed`, `out_of_stock`, `delivery_too_late`, `bad_checkout`, `bad_payment_mandate`; при подтверждении ещё `product_changed`, `checkout_expired`, `owner_rejected` |
 | `paying` | платёж отправлен |
 | `paid` | оплачено, заказ принят |
-| `failed` | банк отклонил, деньги не списаны |
-| `refunding` | товара нет, идёт возврат |
+| `failed` | деньги не списаны: `reasonCode: "declined"` (банк отклонил) или `insufficient_funds` (на виртуальном балансе семьи не хватает, причина берётся из подписанной квитанции) |
+| `refunding` | идёт возврат, причина в `reasonCode`: `out_of_stock` (товара нет), `order_failed` (магазин не принял заказ), `dispute` (жалоба) |
 | `refunded` | деньги вернулись |
 
 `POST /purchases/{id}/confirm` `{"confirmation": "<JWS>"}`: подпись ключа ребёнка над
@@ -126,6 +132,8 @@ MCP-сервер с инструментами `search_products`, `request_purch
 У покупки есть `confirmation` (JWS или `null`) и `paymentReceipt` (поля квитанции и `jws`, подписанный payment).
 
 `GET /purchases` список для сайта. У покупки есть `dispute` (`{kind, note, status, createdAt, hasPhoto}` или `null`).
+`status` жалобы: `open`, `approved` (ребёнок одобрил возврат), `declined`, `closed` (товара не оказалось, деньги
+возвращаются и так; событие `dispute_closed`).
 
 Жалоба после доставки (всё только с `OWNER_TOKEN`):
 - `POST /purchases/{id}/dispute` `{"kind": "not_delivered" | "damaged", "note", "photo"}`: только на `paid`, одна на покупку.
@@ -141,6 +149,14 @@ MCP-сервер с инструментами `search_products`, `request_purch
 {"events": [{"id": 17, "at": "2026-12-05T14:00:00Z", "type": "payment_blocked",
   "purchaseId": "...", "message": "..."}]}
 ```
+
+Баланс и пополнение через Solana (control только пропускает в payment и пишет журнал):
+- `GET /balance` (`OWNER_TOKEN` или `AGENT_TOKEN`) -> `{"balance": 50000, "currency": "GEL", "mock": "..."}`.
+- `POST /topups` `{"amount": 2700}` (агент, тетри, до 100000) -> запрос пополнения (поля ниже), событие `topup_requested`.
+- `GET /topups` -> `{"topups": [...]}`, `GET /topups/{reference}` (`OWNER_TOKEN` или `AGENT_TOKEN`).
+- `POST /topups/{reference}/confirm` `{"signature": "<подпись транзакции Devnet>"}` (агент): payment перепроверяет
+  транзакцию и зачисляет лари, событие `topup_credited`. Не подошла: 409 `topup_not_verified`, событие `topup_rejected`.
+  Повтор для зачисленного запроса ничего не меняет.
 
 ## agent
 
@@ -162,9 +178,25 @@ MCP-сервер с инструментами `search_products`, `request_purch
 Платёж и возврат отвечают `{"status": "success" | "failed" | "pending", "receipt": "<JWS>" | null}`.
 Квитанция подписана ключом payment (ES256) и содержит `operation`, `payment_id`, `reference`, `amount`, `status` (`Success`/`Error`).
 Публичный ключ: `GET /jwks`.
-Для `pending` потом приходит `POST control/callbacks/payment`
+Итог каждой операции (и `pending`, когда он прояснится) payment ещё раз шлёт в `POST control/callbacks/payment`,
+пока control не ответит 200: control мог не дождаться ответа. Повтор безопасен. Тело:
 `{"purchaseId", "operation": "payment" | "refund", "status", "receipt"}`. Без верной квитанции control статус не меняет.
-`POST /payments/{purchaseId}/refund`, `GET /payments/{purchaseId}`, `GET /balance`.
+`POST /payments/{purchaseId}/refund`, `GET /payments/{purchaseId}`.
+
+Баланс семьи виртуальный, в лари (**мок**: sandbox не отдаёт баланс семейного счёта):
+`MOCK_START_BALANCE` (по умолчанию 50000) + зачисленные пополнения − платежи (`success` и `pending`) + возвраты.
+Платёж, который баланс не покрывает, payment отклоняет до банка: `failed`, в квитанции `error: "insufficient_funds"`.
+`GET /balance` -> `{"balance", "currency": "GEL", "mock"}`.
+
+Пополнение через Solana Pay, только Devnet (`payment/solana.ts`):
+- `POST /topups` `{"amount": 2700}` -> `{"reference", "amount", "usdc", "status": "pending", "signature": null, "createdAt",
+  "recipient", "mint", "network": "devnet", "rate": {"tetriPerUsdc": 270, "mock": true}, "url": "solana:<recipient>?amount=10&spl-token=<mint>&reference=<reference>&label=Larium&message=..."}`.
+  `reference` это случайный 32-байтный ключ в base58, `usdc` в микро-USDC (6 знаков), по мок-курсу 1 USDC = 2.70 ₾ с округлением вверх.
+  Токен: тестовый USDC от Circle `4zMMC9srt5Ri5X14GAgXhaHii3GnPAEERYPJgZJDncDU`. Получатель: `SOLANA_RECIPIENT`; без него 503 `no_recipient`.
+- `GET /topups`, `GET /topups/{reference}`.
+- `POST /topups/{reference}/confirm` `{"signature"}`: payment сам читает транзакцию (`getTransaction`) и зачисляет,
+  если она успешна, содержит `reference`, а у `recipient` баланс токена `mint` вырос не меньше чем на `usdc`.
+  Иначе 409 `transfer_not_valid`. Одна транзакция зачисляется один раз (409 `signature_used`). Статус: `pending` -> `credited`.
 
 ## AP2
 
@@ -183,6 +215,13 @@ MCP-сервер с инструментами `search_products`, `request_purch
 Ключ агента создаётся при первом запуске в `agent/agent-key.pem` (путь меняет `AGENT_KEY_FILE`), ключи payment
 и магазинов создаются сами.
 
-## Позже
+## Пополнение через Solana Pay (Devnet)
 
-Пополнение через Solana: описать после того, как заработает основной сценарий.
+1. Платёж не прошёл с `insufficient_funds`: агент вызывает `request_topup` (если модель не вызвала, это делает код агента).
+2. Ребёнок видит запрос в панели (`GET web/api/topups`, QR рисует сервер сайта) и платит тестовыми USDC в Devnet
+   кошельком Phantom или Solflare.
+3. Агент каждые 2 секунды вызывает `check_topup`: сам ищет транзакцию по `reference` (`getSignaturesForAddress`),
+   сверяет получателя, токен и сумму (`getTransaction`), затем отдаёт подпись в `POST control/topups/{reference}/confirm`.
+4. payment перепроверяет транзакцию и зачисляет виртуальные лари. Агент пишет маме и сам повторяет покупки этого хода.
+
+Лимиты мандата остаются только в control: пополнение меняет баланс, а не бюджет мандата.

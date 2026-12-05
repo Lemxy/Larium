@@ -1,17 +1,16 @@
 // Чат-сервис агента. Запуск: npm start (из папки agent).
-import { createPrivateKey, randomUUID } from 'node:crypto';
+import { createHash, createPrivateKey, randomUUID } from 'node:crypto';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { fileURLToPath } from 'node:url';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { newSigningKey, publicJwk } from '../control/jws.ts';
-import { calendar, describe, gel, runTurn, SYSTEM, type Llm, type Message, type Tool } from './loop.ts';
+import { calendar, CHECK_ORDERS, creditedText, describe, gel, runTurn, SYSTEM, topupText, type Llm, type Message, type Tool } from './loop.ts';
 
 const env = process.env;
 if (!env.DEEPSEEK_API_KEY || !env.AGENT_TOKEN) throw new Error('Нужны DEEPSEEK_API_KEY и AGENT_TOKEN');
 const control = env.CONTROL_URL ?? 'http://localhost:4003';
-const webOrigin = env.WEB_ORIGIN ?? 'http://localhost:3000';
 
 // Вызов модели только здесь: чтобы сменить провайдера, меняется одна функция.
 const llm: Llm = async (messages, tools) => {
@@ -64,6 +63,8 @@ type Session = {
 };
 const sessions = new Map<string, Session>();
 const watched = new Map<string, { sessionId: string; status: string }>();
+// Пополнения, которых ждём: после оплаты ребёнком агент сам продолжает покупки, не прошедшие из-за баланса.
+const topups = new Map<string, { sessionId: string; retry: any[]; since: number }>();
 
 const session = (id: string) => {
   let s = sessions.get(id);
@@ -79,10 +80,25 @@ async function turn(sessionId: string, text: string) {
   const earlier = [...s.bought].slice(-10).map(([id, name]) => `${id}: ${name}`).join('; ');
   const system = `${SYSTEM}\n${calendar()}${earlier ? `\nEarlier purchases (id: product): ${earlier}` : ''}`;
   try {
-    const { reply, purchases } = await runTurn({
+    let { reply, purchases, topups: asked } = await runTurn({
       llm, callTool, tools, turnId: randomUUID(),
       messages: [{ role: 'system', content: system }, ...history],
     });
+    const short = purchases.filter((p) => p.status === 'failed' && p.reasonCode === 'insufficient_funds');
+    // Если модель не попросила пополнение сама, просит код: иначе мама останется без покупки и без объяснения.
+    if (short.length && !asked.length) {
+      const total = short.reduce((sum, p) => sum + p.total, 0);
+      try {
+        const t = JSON.parse(await callTool('request_topup', { amount: Math.min(100_000, Math.ceil(total / 100) * 100) }));
+        if (t.reference) {
+          asked = [t];
+          reply += `\n${topupText(t)}`;
+        }
+      } catch (e) {
+        console.error('topup:', e); // ответ о покупках важнее: отдаём его без запроса на пополнение
+      }
+    }
+    for (const t of asked) topups.set(t.reference, { sessionId, retry: short, since: Date.now() });
     for (const p of purchases) {
       watched.set(p.purchaseId, { sessionId, status: p.status });
       s.bought.set(p.purchaseId, p.product.name);
@@ -91,7 +107,7 @@ async function turn(sessionId: string, text: string) {
     say(s, 'agent', reply, purchases.length === 1 ? purchases[0].purchaseId : undefined);
   } catch (e) {
     console.error(e);
-    say(s, 'agent', 'ბოდიში, ტექნიკური შეცდომა მოხდა. შეამოწმეთ ჟურნალი, სანამ ხელახლა სცდით.');
+    say(s, 'agent', `ბოდიში, ტექნიკური შეცდომა მოხდა. ${CHECK_ORDERS}`);
   }
 }
 const enqueue = (id: string, job: () => Promise<unknown>) => {
@@ -121,11 +137,33 @@ async function watch() {
     if (p.status === w.status || !NOTIFY.includes(p.status)) continue;
     w.status = p.status;
     say(session(w.sessionId), 'agent', describe(p), purchaseId);
-    if (p.status === 'refunded' && p.reasonCode !== 'dispute') enqueue(w.sessionId, () => suggest(w.sessionId, p));
+    if (p.status === 'refunded' && p.reasonCode === 'out_of_stock') enqueue(w.sessionId, () => suggest(w.sessionId, p));
+  }
+}
+// Агент сам проверяет Devnet (check_topup ищет транзакцию по reference), зачисление делает payment.
+async function watchTopups() {
+  for (const [reference, w] of topups) {
+    // shortcut: неоплаченный запрос забываем через сутки, сам запрос в payment остаётся pending.
+    if (Date.now() - w.since > 24 * 3600_000) { topups.delete(reference); continue; }
+    const t = JSON.parse(await callTool('check_topup', { reference }));
+    if (t.status !== 'credited' || !topups.delete(reference)) continue;
+    const s = session(w.sessionId);
+    say(s, 'agent', creditedText(t, w.retry.length > 0));
+    for (const p of w.retry) {
+      const again = JSON.parse(await callTool('request_purchase', {
+        requestId: createHash('sha256').update(`${reference}:${p.shopId}:${p.productId}`).digest('hex').slice(0, 40),
+        shopId: p.shopId, productId: p.productId, quantity: p.quantity, reason: p.reason ?? '', deliverBy: p.deliverBy ?? null,
+      }));
+      if (!again.purchaseId) { say(s, 'agent', `${p.product.name}: ვერ ვიყიდე. ${CHECK_ORDERS}`); continue; }
+      watched.set(again.purchaseId, { sessionId: w.sessionId, status: again.status });
+      s.bought.set(again.purchaseId, again.product.name);
+      say(s, 'agent', describe(again), again.purchaseId);
+    }
   }
 }
 const loop = async () => {
   await watch().catch((e) => console.error('watch:', String(e)));
+  await watchTopups().catch((e) => console.error('topups:', String(e)));
   setTimeout(loop, 2000);
 };
 loop();
@@ -133,9 +171,6 @@ loop();
 createServer(async (req, res) => {
   const send = (status: number, data: unknown) =>
     res.writeHead(status, { 'content-type': 'application/json; charset=utf-8' }).end(JSON.stringify(data));
-  res.setHeader('access-control-allow-origin', webOrigin);
-  res.setHeader('access-control-allow-headers', 'content-type');
-  if (req.method === 'OPTIONS') return void res.writeHead(204).end();
   try {
     const url = new URL(req.url ?? '/', 'http://agent');
     if (req.method === 'GET' && url.pathname === '/key') return void send(200, { jwk: agentJwk });

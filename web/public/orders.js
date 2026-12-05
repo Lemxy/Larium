@@ -7,7 +7,7 @@ const el = (tag, cls, text) => {
   return n;
 };
 const STATUS = { paid: 'გადახდილია', refunding: 'თანხა ბრუნდება', refunded: 'თანხა დაბრუნდა' };
-const CASE = { open: 'საჩივარი შვილთანაა', approved: 'საჩივარი დადასტურდა', declined: 'შვილმა საჩივარი უარყო' };
+const CASE = { open: 'საჩივარი გადამხდელთანაა', approved: 'საჩივარი დადასტურდა', declined: 'გადამხდელმა საჩივარი უარყო' };
 const list = document.getElementById('orders');
 let shown = '';
 
@@ -37,7 +37,7 @@ function problemForm(order, kind) {
   photo.accept = 'image/*';
   const photoLabel = el('label', '', 'ფოტო');
   photoLabel.append(photo);
-  const send = el('button', 'btn-blue', 'შვილს გაუგზავნე');
+  const send = el('button', 'btn-blue', 'გადამხდელს გაუგზავნე');
   const message = el('p', 'error');
   message.setAttribute('role', 'alert');
   form.append(noteLabel, ...(kind === 'damaged' ? [photoLabel] : []), send, message);
@@ -83,6 +83,7 @@ function row(order) {
 async function load() {
   try {
     const res = await fetch('/api/orders');
+    if (res.status === 401) return void location.assign('/login?role=parent'); // сессия пропала
     if (!res.ok) return;
     const { orders } = await res.json();
     const key = JSON.stringify(orders);

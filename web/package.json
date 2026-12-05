@@ -1,0 +1,12 @@
+{
+  "name": "web",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "qrcode-generator": "^2.0.4"
+  },
+  "scripts": {
+    "start": "node ../run.ts web",
+    "test": "node --test web.test.ts"
+  }
+}

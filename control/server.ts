@@ -4,6 +4,7 @@ import { createServer, type IncomingMessage } from 'node:http';
 import { fileURLToPath } from 'node:url';
 import { ApiError, createControl, type Deps } from './control.ts';
 import { asPublicJwk, type PublicJwk } from './jws.ts';
+import { ADDRESS } from '../payment/solana.ts';
 
 export type Tokens = { owner: string; agent: string; shop: string; internal: string };
 
@@ -35,6 +36,7 @@ export function httpDeps(shopsUrl: string, paymentUrl: string, internalToken: st
       return { status, receipt };
     },
     paymentKey: async () => (paymentKey ??= asPublicJwk((await call(`${paymentUrl}/jwks`, internalToken))?.keys?.[0])),
+    wallet: (path, body) => call(`${paymentUrl}${path}`, internalToken, body),
     // Ключ магазинов не кешируем: мок-магазин создаёт новый при каждом запуске.
     shopKey: async () => asPublicJwk((await call(`${shopsUrl}/jwks`))?.keys?.[0]),
   };
@@ -49,7 +51,7 @@ async function readJson(req: IncomingMessage, limit = 65_536): Promise<any> {
   try { return JSON.parse(text || '{}'); } catch { throw new ApiError(400, 'bad_json', 'Тело запроса не JSON'); }
 }
 
-export function createApp(control: ReturnType<typeof createControl>, tokens: Tokens, webOrigin: string) {
+export function createApp(control: ReturnType<typeof createControl>, tokens: Tokens) {
   const values = Object.values(tokens);
   if (values.some((t) => !t) || new Set(values).size !== values.length) {
     throw new Error('Нужны четыре разных непустых токена: OWNER, AGENT, SHOP, INTERNAL');
@@ -63,11 +65,7 @@ export function createApp(control: ReturnType<typeof createControl>, tokens: Tok
     const send = (status: number, data: unknown) =>
       res.writeHead(status, { 'content-type': 'application/json; charset=utf-8' }).end(JSON.stringify(data));
     try {
-      res.setHeader('access-control-allow-origin', webOrigin);
-      res.setHeader('access-control-allow-headers', 'authorization, content-type');
-      res.setHeader('access-control-allow-methods', 'GET, POST, PUT');
-      if (req.method === 'OPTIONS') return void res.writeHead(204).end();
-
+      // CORS-заголовков нет: браузер сюда не ходит, только сервер сайта, агент, магазины и payment.
       const auth = (req.headers.authorization ?? '').replace(/^Bearer /, '');
       const allow = (...who: (keyof Tokens)[]) => {
         if (!who.some((w) => same(auth, tokens[w]))) {
@@ -88,6 +86,13 @@ export function createApp(control: ReturnType<typeof createControl>, tokens: Tok
       }
       if (route === 'POST /callbacks/shop') { allow('shop'); return void send(200, await control.shopCallback(await readJson(req))); }
       if (route === 'POST /callbacks/payment') { allow('internal'); return void send(200, await control.paymentCallback(await readJson(req))); }
+      if (route === 'GET /balance') { allow('owner', 'agent'); return void send(200, await control.balance()); }
+      if (route === 'GET /topups') { allow('owner', 'agent'); return void send(200, await control.topups()); }
+      if (route === 'POST /topups') { allow('agent'); return void send(200, await control.requestTopup(await readJson(req))); }
+      if (a === 'topups' && b && ADDRESS.test(b)) {
+        if (req.method === 'GET' && !c) { allow('owner', 'agent'); return void send(200, await control.topup(b)); }
+        if (req.method === 'POST' && c === 'confirm') { allow('agent'); return void send(200, await control.confirmTopup(b, await readJson(req))); }
+      }
       if (a === 'purchases' && b) {
         if (req.method === 'GET' && !c) { allow('owner', 'agent'); return void send(200, control.get(b)); }
         if (req.method === 'POST' && c === 'confirm') { allow('owner'); return void send(200, await control.confirm(b, await readJson(req))); }
@@ -111,6 +116,6 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const tokens = { owner: env.OWNER_TOKEN ?? '', agent: env.AGENT_TOKEN ?? '', shop: env.SHOP_TOKEN ?? '', internal: env.INTERNAL_TOKEN ?? '' };
   const deps = httpDeps(env.SHOPS_URL ?? 'http://localhost:4001', env.PAYMENT_URL ?? 'http://localhost:4004', tokens.internal);
   const control = createControl(env.CONTROL_DB ?? fileURLToPath(new URL('control.db', import.meta.url)), deps);
-  createApp(control, tokens, env.WEB_ORIGIN ?? 'http://localhost:3000')
+  createApp(control, tokens)
     .listen(4003, '127.0.0.1', () => console.log('control: http://localhost:4003'));
 }

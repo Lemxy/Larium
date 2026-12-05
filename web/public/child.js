@@ -10,20 +10,21 @@ const REASON = {
   dispute: 'საჩივარი',
   over_limit: 'ლიმიტზე მეტია', category_not_allowed: 'კატეგორია არ არის ნებადართული',
   hidden_text: 'დამალული ტექსტი აღწერაში', unusual_quantity: 'ბევრი რაოდენობა', suspicious_description: 'საეჭვო ტექსტი აღწერაში', mandate_expired: 'მანდატის ვადა ამოიწურა', no_mandate: 'მანდატი არ არის',
-  out_of_stock: 'მარაგში აღარ არის', product_changed: 'ფასი შეიცვალა', owner_rejected: 'თქვენ უარი თქვით',
-  delivery_too_late: 'ვადაში ვერ მოიტანენ', declined: 'ბანკმა უარყო',
+  out_of_stock: 'მარაგში აღარ არის', order_failed: 'მაღაზიამ შეკვეთა ვერ მიიღო', product_changed: 'ფასი შეიცვალა', owner_rejected: 'თქვენ უარი თქვით',
+  delivery_too_late: 'ვადაში ვერ მოიტანენ', declined: 'ბანკმა უარყო', insufficient_funds: 'ბალანსი არ კმარა',
   bad_checkout: 'მაღაზიის ხელმოწერა არასწორია', bad_payment_mandate: 'აგენტის ხელმოწერა არასწორია',
   checkout_expired: 'მაღაზიის ფასის ვადა გავიდა',
 };
 const EVENT = {
-  dispute_opened: 'საჩივარი გაიხსნა', dispute_declined: 'საჩივარი უარყოფილია',
+  dispute_opened: 'საჩივარი გაიხსნა', dispute_declined: 'საჩივარი უარყოფილია', dispute_closed: 'საჩივარი დაიხურა: თანხა ბრუნდება',
   mandate_changed: 'მანდატი შეიცვალა', payment_blocked: 'გადახდა დაიბლოკა', paying: 'გადახდა გაიგზავნა',
   paid: 'გადახდილია', needs_confirmation: 'ელოდება დადასტურებას', rejected: 'უარყოფილია', failed: 'ბანკმა უარყო',
   refunding: 'თანხა ბრუნდება', refunded: 'თანხა დაბრუნდა', payment_unknown: 'ბანკის პასუხი უცნობია',
   refund_error: 'დაბრუნების შეცდომა', refund_failed: 'დაბრუნება ვერ მოხერხდა',
   owner_key_registered: 'მოწყობილობა დარეგისტრირდა', receipt_invalid: 'ქვითრის ხელმოწერა არასწორია',
+  topup_requested: 'ბალანსის შევსების მოთხოვნა', topup_credited: 'ბალანსი შეივსო', topup_rejected: 'შევსების ტრანზაქცია არ დადასტურდა',
 };
-const ALERT = new Set(['dispute_opened', 'payment_blocked', 'rejected', 'failed', 'refund_failed', 'refund_error', 'needs_confirmation', 'receipt_invalid']);
+const ALERT = new Set(['dispute_opened', 'payment_blocked', 'rejected', 'failed', 'refund_failed', 'refund_error', 'needs_confirmation', 'receipt_invalid', 'topup_requested', 'topup_rejected']);
 
 const el = (tag, text, className) => {
   const e = document.createElement(tag);
@@ -36,7 +37,7 @@ async function api(path, method = 'GET', body) {
   const res = await fetch(`/api${path}`, {
     method, headers: { 'content-type': 'application/json' }, body: body ? JSON.stringify(body) : undefined,
   });
-  if (res.status === 401) { showLogin(); throw new Error('login'); }
+  if (res.status === 401) { location.assign('/login?role=child'); throw new Error('login'); }
   const data = await res.json().catch(() => ({}));
   if (!res.ok) throw new Error(data.error?.code ?? String(res.status));
   return data;
@@ -94,8 +95,6 @@ const openMandate = (l, agentKey) => ({
 });
 const approval = (p) => ({ vct: 'ge.larium.confirmation.1', purchase_id: p.purchaseId, amount: { amount: p.total, currency: 'GEL' }, iat: now() });
 
-function showLogin() { $('panel').hidden = true; $('login').hidden = false; }
-function showPanel() { $('login').hidden = true; $('panel').hidden = false; }
 
 const products = new Map(); // purchaseId -> название, для строк журнала
 let lastEvent = 0;
@@ -128,7 +127,7 @@ const RULE = {
   injection: 'ბრძანება პროდუქტის ტექსტში', category: 'ნებადართული კატეგორია', stock: 'მარაგი', delivery: 'მიტანის ვადა',
   shop_signature: 'მაღაზიის ხელმოწერა', agent_signature: 'აგენტის ხელმოწერა', limit: 'ლიმიტი და ბიუჯეტი', quantity: 'რაოდენობა',
 };
-const VERDICT = { pass: 'გავლილია', hold: 'საჭიროა შვილი', block: 'დაბლოკილია' };
+const VERDICT = { pass: 'გავლილია', hold: 'საჭიროა გადამხდელი', block: 'დაბლოკილია' };
 const opened = new Set(); // какие отчёты firewall раскрыты, чтобы перерисовка их не закрывала
 
 function report(p) {
@@ -159,7 +158,7 @@ async function fillDossier(box, p) {
   if (dispute.photo) {
     const img = el('img');
     img.src = dispute.photo;
-    img.alt = 'დედის ფოტო';
+    img.alt = 'მყიდველის ფოტო';
     parts.push(img);
   }
   const history = el('ul');
@@ -254,6 +253,37 @@ function renderPurchases(list) {
   }));
 }
 
+// Запрос на пополнение: QR для кошелька в телефоне; оплаченный показывает транзакцию в Solana Explorer (Devnet).
+function renderTopups(balance, topups) {
+  $('balance').textContent = gel(balance.balance);
+  const key = topups.map((t) => `${t.reference}:${t.status}`).join();
+  if (key === renderTopups.key) return;
+  renderTopups.key = key;
+  $('topups').replaceChildren(...topups.slice(0, 3).map((t) => {
+    const li = el('li', undefined, t.status === 'pending' ? 'stamp' : 'stamp stamp-done');
+    const head = el('p', undefined, 'stamp-head');
+    head.append(el('strong', `${t.usdc / 1e6} USDC`), el('span', ` = ${gel(t.amount)} ₾`, 'stamp-sum'));
+    if (t.status !== 'pending') {
+      const tx = el('a', 'ტრანზაქცია Solana Explorer-ში');
+      tx.href = `https://explorer.solana.com/tx/${encodeURIComponent(t.signature)}?cluster=devnet`;
+      tx.target = '_blank';
+      tx.rel = 'noopener';
+      const done = el('p', 'შევსებულია. ', 'stamp-why');
+      done.append(tx);
+      li.append(head, done);
+      return li;
+    }
+    const img = el('img', undefined, 'topup-qr');
+    img.src = t.qr;
+    img.alt = 'Solana Pay QR კოდი';
+    const open = el('a', 'საფულეში გახსნა');
+    open.href = t.url;
+    li.append(el('span', 'შევსების მოთხოვნა', 'stamp-flag'), head, img,
+      el('p', 'დაასკანერეთ Phantom ან Solflare საფულით, ქსელი Devnet. აგენტი გადახდას თავად იპოვის და ყიდვას გააგრძელებს.', 'stamp-why'), open);
+    return li;
+  }));
+}
+
 function renderEvents(events) {
   const box = $('events');
   for (const e of events) {
@@ -275,20 +305,14 @@ async function refresh() {
     renderDisputes(purchases);
     renderEvents((await api(`/events?after=${lastEvent}`)).events);
   } catch {}
+  try {
+    const [balance, { topups }] = await Promise.all([api('/balance'), api('/topups')]);
+    renderTopups(balance, topups);
+  } catch {}
 }
 
-$('login').addEventListener('submit', async (e) => {
-  e.preventDefault();
-  $('login-error').textContent = '';
-  const res = await fetch('/api/login', {
-    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ password: $('password').value }),
-  });
-  if (!res.ok) { $('login-error').textContent = 'პაროლი არასწორია.'; return; }
-  $('password').value = '';
-  showPanel();
-  refresh();
-});
-
+// Те же условия, что проверяет control: хотя бы одна категория, лимит покупки не больше бюджета. Дата не в прошлом.
+$('mandate-form').validUntil.min = new Date(Date.now() + 4 * 3600_000).toISOString().slice(0, 10); // сегодня в Тбилиси
 $('mandate-form').addEventListener('input', () => { formTouched = true; });
 $('mandate-form').addEventListener('submit', async (e) => {
   e.preventDefault();
@@ -299,6 +323,8 @@ $('mandate-form').addEventListener('submit', async (e) => {
       budget: tetri(f.budget.value), perPurchaseLimit: tetri(f.perPurchaseLimit.value), validUntil: f.validUntil.value,
       categories: [...f.querySelectorAll('[name=categories]:checked')].map((c) => c.value),
     };
+    if (!limits.categories.length) return void ($('mandate-msg').textContent = 'აირჩიეთ ერთი კატეგორია მაინც.');
+    if (limits.perPurchaseLimit > limits.budget) return void ($('mandate-msg').textContent = 'ერთი შესყიდვის ლიმიტი ბიუჯეტზე მეტი ვერ იქნება.');
     const { jwk } = await api('/agent-key');
     renderMandate(await api('/mandate', 'PUT', { mandate: await signJws(openMandate(limits, jwk)), key: await publicJwk() }));
     formTouched = false;
@@ -309,10 +335,5 @@ $('mandate-form').addEventListener('submit', async (e) => {
   }
 });
 
-(async () => {
-  const res = await fetch('/api/session');
-  if (!res.ok) return showLogin();
-  showPanel();
-  refresh();
-})();
-setInterval(() => { if (!$('panel').hidden) refresh(); }, 2000);
+refresh();
+setInterval(refresh, 2000);

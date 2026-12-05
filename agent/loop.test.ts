@@ -40,6 +40,26 @@ test('объяснение выбора сравнивает магазины и
   assert.match(explain(bought('shop1'), offers), /ეს ყველაზე იაფი არ არის/);
 });
 
+test('в одном ходе гречка сравнивается только с гречкой, а не с хлебом из соседнего поиска', async () => {
+  const replies = [
+    { tool_calls: [call('search_products', '{"q":"წიწიბურა"}'), call('search_products', '{"q":"პური"}')] },
+    { tool_calls: [call('request_purchase', '{"shopId":"shop2","productId":"q1","quantity":1}')] },
+    { content: 'ok' },
+  ];
+  const results: Record<string, string> = {
+    'წიწიბურა': '{"products":[{"shopId":"shop1","productId":"p1","name":"წიწიბურა 1 კგ","category":"grocery","price":650,"inStock":true},{"shopId":"shop2","productId":"q1","name":"წიწიბურა 1 კგ","category":"grocery","price":590,"inStock":true}]}',
+    'პური': '{"products":[{"shopId":"shop1","productId":"p9","name":"პური თონის","category":"grocery","price":120,"inStock":true}]}',
+  };
+  const result = await runTurn({
+    llm: async () => replies.shift()!,
+    callTool: async (name, args) => name === 'search_products' ? results[args.q]
+      : '{"purchaseId":"x","status":"paid","total":590,"shopId":"shop2","productId":"q1","product":{"name":"წიწიბურა 1 კგ"}}',
+    tools: [tool('search_products'), tool('request_purchase')], messages: [], turnId: 't',
+  });
+  assert.match(result.reply, /შევადარე 2 ვარიანტი.*ეს ყველაზე იაფია/);
+  assert.doesNotMatch(result.reply.split('\n').slice(0, 2).join('\n'), /პური თონის/);
+});
+
 test('если ничего не куплено после поиска, показываем увиденное, а не текст модели', async () => {
   const replies = [{ tool_calls: [call('search_products', '{"q":"n"}')] }, { content: 'not found' }];
   const result = await runTurn({
@@ -112,4 +132,25 @@ test('потолок цены из слов пользователя: дорож
     tools: [tool('search_products'), tool('request_purchase')], messages: [{ role: 'user', content: '150 ლარამდე' }], turnId: 't',
   });
   assert.deepEqual(requested, ['ok']);
+});
+
+test('не хватает баланса: ответ говорит об этом и о запросе пополнения, второй запрос в том же ходе не уходит', async () => {
+  const buy = call('request_purchase', '{"shopId":"s","productId":"p","quantity":1}');
+  const topup = call('request_topup', '{"amount":700}');
+  const replies = [{ tool_calls: [buy] }, { tool_calls: [topup, topup] }, { content: 'ok' }];
+  const calls: string[] = [];
+  const result = await runTurn({
+    llm: async () => replies.shift()!,
+    callTool: async (name) => {
+      calls.push(name);
+      return name === 'request_topup'
+        ? '{"reference":"Ref1","amount":700,"usdc":2592593,"status":"pending"}'
+        : '{"purchaseId":"x","status":"failed","reasonCode":"insufficient_funds","total":650,"product":{"name":"n"}}';
+    },
+    tools: [tool('request_purchase'), tool('request_topup')], messages: [], turnId: 't',
+  });
+  assert.deepEqual(calls, ['request_purchase', 'request_topup']);
+  assert.deepEqual(result.topups.map((t) => t.reference), ['Ref1']);
+  assert.equal(result.reply, 'n: ოჯახის ბალანსზე თანხა არ კმარა. თანხა არ ჩამოიჭრა.\n'
+    + 'გადამხდელს გავუგზავნე ბალანსის შევსების მოთხოვნა: 7.00 ₾ = 2.592593 USDC (Solana Devnet). თანხის მოსვლისთანავე ყიდვას თავად გავაგრძელებ.');
 });

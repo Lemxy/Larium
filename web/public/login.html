@@ -1,0 +1,43 @@
+<!DOCTYPE html>
+<html lang="ka">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Larium: შესვლა</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Noto+Sans+Georgian:wght@400;600;800;900&family=Permanent+Marker&display=swap">
+<link rel="stylesheet" href="/assets/style.css">
+<script type="module" src="/assets/login.js"></script>
+<script type="module" src="/assets/translate.js"></script>
+</head>
+<body class="login-page">
+<header class="masthead">
+  <a class="sign" href="/" aria-label="Larium, მთავარი"><span class="sign-ka">ლარიუმი</span><span class="sign-en">LARIUM</span></a>
+  <p class="tagline">შესვლა ოჯახის ანგარიშში</p>
+</header>
+<p class="strip">სატესტო ვერსია: მაღაზიები, ფასები და მიტანა გამოგონილია.</p>
+
+<main class="login">
+  <div class="filters" role="group" aria-label="შესვლა ან რეგისტრაცია">
+    <button type="button" data-mode="login" aria-pressed="true">შესვლა</button>
+    <button type="button" data-mode="register" aria-pressed="false">რეგისტრაცია</button>
+  </div>
+  <form id="auth">
+    <h1 id="auth-title">შესვლა</h1>
+    <p class="lede" id="auth-lede" hidden>ჯერ მყიდველი რეგისტრირდება და იღებს კოდს გადამხდელისთვის.</p>
+    <fieldset id="roles" hidden>
+      <legend>ვინ ხართ?</legend>
+      <label class="check"><input type="radio" name="role" value="parent" checked> მყიდველი</label>
+      <label class="check"><input type="radio" name="role" value="child"> გადამხდელი</label>
+    </fieldset>
+    <label>ლოგინი <input name="login" autocomplete="username" autocapitalize="none" required minlength="3" maxlength="32" pattern="[A-Za-z0-9_.\-]+"></label>
+    <p class="note register-only" hidden>3-32 სიმბოლო: ლათინური ასოები, ციფრები, _ . -</p>
+    <label>პაროლი <input name="password" type="password" autocomplete="current-password" required maxlength="200"></label>
+    <p class="note register-only" hidden>მინიმუმ 8 სიმბოლო</p>
+    <label id="code-field" hidden>მყიდველის კოდი <input name="code" class="code-input" autocomplete="off" maxlength="8"></label>
+    <button type="submit" class="btn-blue" id="auth-submit">შესვლა</button>
+    <p id="auth-error" class="error" role="alert"></p>
+  </form>
+</main>
+</body>
+</html>

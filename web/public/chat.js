@@ -39,23 +39,29 @@ async function poll() {
   setTimeout(poll, 1500);
 }
 
-form.addEventListener('submit', async (e) => {
-  e.preventDefault();
-  const message = input.value.trim();
-  if (!message) return;
-  form.querySelector('button').disabled = true;
+// true, если агент принял сообщение. Корзина (shop.js) очищается только после этого.
+export async function send(message) {
+  const button = form.querySelector('button');
+  button.disabled = true;
   try {
     const res = await fetch('/api/chat', {
       method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ sessionId, message }),
     });
     if (!res.ok) throw new Error(String(res.status));
-    input.value = '';
     status.textContent = 'ვეძებ და ვადარებ ფასებს...';
+    return true;
   } catch {
     status.textContent = 'ვერ გაიგზავნა. სცადეთ ხელახლა.';
+    return false;
   } finally {
-    form.querySelector('button').disabled = false;
+    button.disabled = false;
   }
+}
+
+form.addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const message = input.value.trim();
+  if (message && await send(message)) input.value = '';
 });
 input.addEventListener('keydown', (e) => {
   if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); form.requestSubmit(); }

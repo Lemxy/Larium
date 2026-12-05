@@ -26,15 +26,15 @@ const sign = (shopId: string, productId: string, quantity: number, price: number
   return { checkout_jwt: jwt, payment_mandate: signJws(closed, o.agent ?? agent) };
 };
 const approve = (p: { purchaseId: string; total: number }, key = owner) => ({ confirmation: signJws(confirmation(p), key) });
-const receipt = (purchaseId: string, reference: string, amount: number, status: PayStatus, key = bank, operation = 'payment') => signJws({
+const receipt = (purchaseId: string, reference: string, amount: number, status: PayStatus, key = bank, operation = 'payment', error?: string) => signJws({
   iss: 'larium-payment', operation, payment_id: purchaseId, reference, amount: { amount, currency: 'GEL' },
-  status: status === 'success' ? 'Success' : 'Error',
+  status: status === 'success' ? 'Success' : 'Error', ...(error && { error }),
 }, key);
 
 const product = (over: Partial<Product> = {}): Product =>
   ({ name: 'წიწიბურა', description: '1 კგ', category: 'grocery', price: 650, inStock: true, ...over });
 
-function setup(opts: { payResult?: PayStatus; orderFails?: boolean; refundPending?: boolean } = {}) {
+function setup(opts: { payResult?: PayStatus; payError?: string; orderFails?: boolean; refundPending?: boolean; wallet?: Deps['wallet'] } = {}) {
   const products: Record<string, Product> = {
     cheap: product(),
     big: product({ price: 20000 }),
@@ -49,7 +49,7 @@ function setup(opts: { payResult?: PayStatus; orderFails?: boolean; refundPendin
     pay: async ({ purchaseId, amount, reference }) => {
       calls.pay++;
       const status = opts.payResult ?? 'success';
-      return { status, receipt: status === 'pending' ? null : receipt(purchaseId, reference, amount, status) };
+      return { status, receipt: status === 'pending' ? null : receipt(purchaseId, reference, amount, status, bank, 'payment', opts.payError) };
     },
     refund: async (id) => {
       calls.refund++;
@@ -58,6 +58,7 @@ function setup(opts: { payResult?: PayStatus; orderFails?: boolean; refundPendin
       return { status: 'success', receipt: receipt(id, hash(p.paymentMandate), p.total, 'success', bank, 'refund') };
     },
     paymentKey: async () => publicJwk(bank),
+    wallet: opts.wallet ?? (async () => null),
     shopKey: async () => publicJwk(shopKey),
   };
   const control = createControl(':memory:', deps);
@@ -159,6 +160,41 @@ test('отклонённый платёж: failed, бюджет не трати�
   assert.equal(calls.order, 0);
 });
 
+test('нехватка денег на балансе: failed с причиной insufficient_funds из подписанной квитанции', async () => {
+  const { control, buy } = setup({ payResult: 'failed', payError: 'insufficient_funds' });
+  const p = await buy('cheap');
+  assert.deepEqual([p.status, p.reasonCode], ['failed', 'insufficient_funds']);
+  assert.equal(control.mandate().spent, 0);
+});
+
+test('пополнение Solana: control пишет журнал, не принимает отказ payment и не подтверждает дважды', async () => {
+  const ref = 'Ref1111111111111111111111111111111111111111';
+  const good = '5'.repeat(88);
+  let status = 'pending';
+  const confirms: string[] = [];
+  const { control } = setup({
+    wallet: async (path, body: any) => {
+      if (path === '/topups') return { reference: ref, amount: body.amount, usdc: 10_000_000, status };
+      if (path === `/topups/${ref}`) return { reference: ref, amount: 2700, status };
+      if (path === `/topups/${ref}/confirm`) {
+        confirms.push(body.signature);
+        if (body.signature !== good) throw new Error('409');
+        status = 'credited';
+        return { reference: ref, amount: 2700, status };
+      }
+      return null;
+    },
+  });
+  await assert.rejects(control.requestTopup({ amount: 0 }), /amount/);
+  await control.requestTopup({ amount: 2700 });
+  await assert.rejects(control.confirmTopup(ref, { signature: '4'.repeat(88) }), (e: any) => e.code === 'topup_not_verified');
+  assert.equal((await control.confirmTopup(ref, { signature: good })).status, 'credited');
+  assert.equal((await control.confirmTopup(ref, { signature: good })).status, 'credited');
+  assert.equal(confirms.length, 2);
+  await assert.rejects(control.confirmTopup('Nope1111111111111111111111111111111', { signature: good }), (e: any) => e.code === 'not_found');
+  assert.deepEqual(control.events(0).map((e: any) => e.type).filter((t: string) => t.startsWith('topup')), ['topup_requested', 'topup_rejected', 'topup_credited']);
+});
+
 test('неизвестный исход остаётся paying, пока не придёт callback', async () => {
   const { control, buy } = setup({ payResult: 'pending' });
   const p = await buy('cheap');
@@ -182,16 +218,32 @@ test('товара нет: один возврат даже при повтор�
   assert.equal(control.mandate().spent, 0);
 });
 
-test('магазин не принял заказ: деньги возвращаются', async () => {
+test('магазин не принял заказ: деньги возвращаются с причиной order_failed, а не «товара нет»', async () => {
   const { calls, buy } = setup({ orderFails: true });
-  assert.equal((await buy('cheap')).status, 'refunded');
+  const p = await buy('cheap');
+  assert.deepEqual([p.status, p.reasonCode], ['refunded', 'order_failed']);
   assert.equal(calls.refund, 1);
+});
+
+test('товара нет при открытой жалобе: жалоба закрывается, не висит у ребёнка', async () => {
+  const { control, buy } = setup();
+  const p = await buy('cheap');
+  control.openDispute(p.purchaseId, { kind: 'not_delivered' });
+  const back = await control.shopCallback({ purchaseId: p.purchaseId, orderId: 'o1', status: 'out_of_stock' });
+  assert.deepEqual([back.status, back.dispute!.status], ['refunded', 'closed']);
+  assert.ok(control.events(0).some((e: any) => e.type === 'dispute_closed'));
+});
+
+test('мандат без категорий или с лимитом покупки больше бюджета не принимается', () => {
+  const { control } = setup();
+  assert.throws(() => control.setMandate(signed({ budget: 1000, perPurchaseLimit: 1000, categories: [], validUntil: '2099-01-01' })), { code: 'bad_mandate' });
+  assert.throws(() => control.setMandate(signed({ budget: 1000, perPurchaseLimit: 2000, categories: ['grocery'], validUntil: '2099-01-01' })), { code: 'bad_mandate' });
 });
 
 test('HTTP: агент не может менять мандат и подтверждать', async (t) => {
   const { control, buy } = setup();
   const p = await buy('big');
-  const app = createApp(control, { owner: 'o', agent: 'a', shop: 's', internal: 'i' }, 'http://localhost:3000');
+  const app = createApp(control, { owner: 'o', agent: 'a', shop: 's', internal: 'i' });
   await new Promise<void>((r) => app.listen(0, '127.0.0.1', r));
   t.after(() => app.close());
   const base = `http://127.0.0.1:${(app.address() as any).port}`;
@@ -211,7 +263,7 @@ test('мандат: чужой ключ, повтор старого и лишн
   const limits = { budget: 90000, perPurchaseLimit: 90000, categories: ['grocery'], validUntil: '2099-01-01' };
   assert.throws(() => control.setMandate(signed(limits, newSigningKey())), { code: 'bad_signature' });
   const old = signed(limits);
-  control.setMandate(signed({ ...limits, budget: 100 }));
+  control.setMandate(signed({ ...limits, budget: 100, perPurchaseLimit: 100 }));
   assert.throws(() => control.setMandate(old), { code: 'stale_mandate' });
   const extra = { ...openPaymentMandate(limits, ++iat) };
   extra.constraints = [...extra.constraints, { type: 'payment.allowed_payees', allowed: ['x'] }] as any;

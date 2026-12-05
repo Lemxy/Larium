@@ -1,6 +1,8 @@
 // Витрина мамы: ценники из трёх мок-магазинов, корзина и лимиты ребёнка. Платит не страница:
 // «ყიდვა» отправляет корзину агенту в чат, а дальше всё идёт через control, как при обычном сообщении.
 // Текст вставляется только через textContent.
+import { send } from './chat.js';
+
 const $ = (id) => document.getElementById(id);
 const gel = (tetri) => `${(tetri / 100).toFixed(2)} ₾`;
 const el = (tag, cls, text) => {
@@ -11,7 +13,8 @@ const el = (tag, cls, text) => {
 };
 const GROUP = { grocery: 'grocery', household: 'household', pharmacy_otc: 'pharmacy', pharmacy_rx: 'pharmacy' };
 const ORDER = Object.keys(GROUP); // порядок ценников: похожие товары рядом
-const tbilisiToday = () => new Date(Date.now() + 4 * 3600_000).toISOString().slice(0, 10);
+const MAX_QUANTITY = 3; // как в control/firewall.ts: больше трёх штук подтверждает ребёнок
+const tbilisiToday =() => new Date(Date.now() + 4 * 3600_000).toISOString().slice(0, 10);
 const daysUntil = (date) => Math.round((Date.parse(date) - Date.parse(tbilisiToday())) / 86_400_000);
 const when = (date) => { const d = daysUntil(date); return d <= 0 ? 'დღეს' : d === 1 ? 'ხვალ' : `${d} დღეში`; };
 
@@ -20,12 +23,15 @@ let limits = null; // null: ещё не загрузили или control нед
 let category = '';
 const cart = new Map(); // `${shopId}/${productId}` -> { p, qty }
 
-function warning(p) {
+// Те же правила, что у control: каждая строка корзины это отдельная покупка на price × qty.
+function warning(p, qty = 1) {
   if (!limits?.mandate) return null;
   if (!limits.categories.includes(p.category)) {
-    return p.category === 'pharmacy_rx' ? 'რეცეპტით გაიცემა. ვერ ვიყიდი.' : 'შვილის სიაში არ არის. ვერ ვიყიდი.';
+    return p.category === 'pharmacy_rx' ? 'რეცეპტით გაიცემა. ვერ ვიყიდი.' : 'გადამხდელის სიაში არ არის. ვერ ვიყიდი.';
   }
-  if (p.price > limits.perPurchaseLimit || p.price > limits.remaining) return 'ლიმიტზე მეტია. ჯერ შვილს ვკითხავ.';
+  const total = p.price * qty;
+  if (total > limits.perPurchaseLimit || total > limits.remaining) return 'ლიმიტზე მეტია. ჯერ გადამხდელს ვკითხავ.';
+  if (qty > MAX_QUANTITY) return 'ბევრი რაოდენობაა. ჯერ გადამხდელს ვკითხავ.';
   return null;
 }
 
@@ -103,6 +109,8 @@ function renderCart() {
       if (d < 0) box.append(el('span', '', String(qty)));
     }
     li.append(el('span', '', p.name), el('span', 'sum', gel(p.price * qty)), el('small', '', p.shopName), box);
+    const warn = warning(p, qty);
+    if (warn) li.append(el('p', 'cart-warn', warn));
     return li;
   }));
   $('cart-empty').hidden = lines.length > 0;
@@ -111,11 +119,11 @@ function renderCart() {
   $('buy').disabled = lines.length === 0;
 }
 
-$('buy').addEventListener('click', () => {
+$('buy').addEventListener('click', async () => {
   const items = [...cart.values()].map(({ p, qty }) => `${p.name}, ${qty} ც., ${p.shopName}`);
-  $('message').value = `მიყიდე კალათიდან:\n${items.join('\n')}`;
-  $('composer').requestSubmit();
-  cart.clear();
+  $('buy').disabled = true;
+  // Корзина пропадает только если агент принял заказ; иначе её можно отправить ещё раз.
+  if (await send(`მიყიდე კალათიდან:\n${items.join('\n')}`)) cart.clear();
   renderCart();
   $('message').scrollIntoView({ block: 'nearest', behavior: 'smooth' });
 });
@@ -157,4 +165,4 @@ async function loadProducts() {
 await Promise.all([loadLimits(), loadProducts()]);
 renderTags();
 renderCart();
-setInterval(async () => { await loadLimits(); renderTags(); }, 30_000); // остаток бюджета меняется после покупок агента
+setInterval(async () => { await loadLimits(); renderTags(); renderCart(); }, 30_000); // остаток бюджета меняется после покупок агента

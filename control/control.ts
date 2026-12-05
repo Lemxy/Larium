@@ -4,6 +4,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { checkConfirmation, checkPurchase, checkReceipt, checkRefundApproval, decoded, hash, parseOpenMandate, readMandate } from './ap2.ts';
 import { firewall } from './firewall.ts';
 import { asPublicJwk, verifyJws, type PublicJwk } from './jws.ts';
+import { ADDRESS, SIGNATURE } from '../payment/solana.ts';
 
 export type Product = { name: string; description: string; category: string; price: number; inStock: boolean; deliveryDate?: string };
 export type PayStatus = 'success' | 'failed' | 'pending';
@@ -14,6 +15,7 @@ export type Deps = {
   refund(purchaseId: string): Promise<{ status: PayStatus; receipt?: string | null }>;
   paymentKey(): Promise<PublicJwk | null>; // публичный ключ payment для проверки квитанций
   shopKey(): Promise<PublicJwk | null>; // публичный ключ магазинов для проверки checkout_jwt
+  wallet(path: string, body?: unknown): Promise<any>; // баланс и пополнения Solana в payment (/balance, /topups...)
 };
 
 export class ApiError extends Error {
@@ -120,10 +122,11 @@ export function createControl(dbPath: string, deps: Deps) {
     if (!document) throw new ApiError(403, 'bad_signature', 'Мандат не подписан ключом ребёнка');
     const limits = (() => { try { return parseOpenMandate(document); } catch { return null; } })();
     const { budget, perPurchaseLimit, categories, validUntil } = limits ?? ({} as any);
-    if (!isMoney(budget) || !isMoney(perPurchaseLimit) || !Array.isArray(categories)
-      || !categories.every((c: unknown) => typeof c === 'string' && CATEGORIES.includes(c))
+    // Дату в прошлом не запрещаем: такой мандат просто ничего не разрешает (так проверяется истёкший мандат).
+    if (!isMoney(budget) || !isMoney(perPurchaseLimit) || perPurchaseLimit > budget || !Array.isArray(categories)
+      || !categories.length || !categories.every((c: unknown) => typeof c === 'string' && CATEGORIES.includes(c))
       || typeof validUntil !== 'string' || !DATE.test(validUntil)) {
-      throw new ApiError(400, 'bad_mandate', 'Нужны budget, perPurchaseLimit (целые тетри), categories, validUntil (ГГГГ-ММ-ДД)');
+      throw new ApiError(400, 'bad_mandate', 'Нужны budget, perPurchaseLimit не больше budget (целые тетри), хотя бы одна категория, validUntil (ГГГГ-ММ-ДД)');
     }
     // Старый подписанный мандат нельзя прислать повторно: это сбросило бы потраченное.
     const previous: any = stored();
@@ -172,7 +175,13 @@ export function createControl(dbPath: string, deps: Deps) {
     if (r.status !== 'paying') return;
     if (!checkReceipt(receipt, key, r, result)) return void log('receipt_invalid', purchaseId, 'Квитанция не прошла проверку подписи');
     db.prepare('UPDATE purchases SET receipt = ? WHERE purchaseId = ?').run(receipt, purchaseId);
-    if (result === 'failed') return setStatus(purchaseId, 'failed', 'Банк отклонил платёж, деньги не списаны', 'declined');
+    if (result === 'failed') {
+      // Нехватку денег payment пишет в подписанную квитанцию: тогда агент просит ребёнка пополнить баланс.
+      if (decoded(receipt as string)?.error === 'insufficient_funds') {
+        return setStatus(purchaseId, 'failed', 'Не хватает денег на балансе семьи, деньги не списаны', 'insufficient_funds');
+      }
+      return setStatus(purchaseId, 'failed', 'Банк отклонил платёж, деньги не списаны', 'declined');
+    }
     db.prepare('UPDATE purchases SET paid = 1 WHERE purchaseId = ?').run(purchaseId);
     try {
       // createOrder идемпотентен по purchaseId, поэтому повторный вызов из callback безопасен.
@@ -182,7 +191,7 @@ export function createControl(dbPath: string, deps: Deps) {
       setStatus(purchaseId, 'paid', 'Оплачено, заказ принят');
     } catch (e) {
       // shortcut: при таймауте магазин мог принять заказ; деньги возвращаем без повторов и отмены заказа.
-      if (row(purchaseId).status === 'paying') await startRefund(purchaseId, `Магазин не принял заказ: ${e}`);
+      if (row(purchaseId).status === 'paying') await startRefund(purchaseId, `Магазин не принял заказ: ${e}`, 'order_failed');
     }
   }
 
@@ -337,6 +346,40 @@ export function createControl(dbPath: string, deps: Deps) {
     return get(purchaseId);
   }
 
+  // Пополнение через Solana: control только пропускает запросы агента в payment и пишет их в журнал.
+  // Сумму в Devnet проверяет payment сам; агент приносит лишь подпись найденной транзакции.
+  async function topup(reference: string) {
+    const t = await deps.wallet(`/topups/${reference}`);
+    if (!t) throw new ApiError(404, 'not_found', 'Нет такого запроса на пополнение');
+    return t;
+  }
+
+  async function requestTopup(body: any) {
+    const { amount } = body ?? {};
+    if (!isMoney(amount) || amount > 100_000) throw new ApiError(400, 'bad_request', 'Нужна сумма amount в тетри, не больше 1000 ₾');
+    const t = await deps.wallet('/topups', { amount });
+    log('topup_requested', null, `Запрос пополнения ${amount / 100} ₾ = ${t.usdc / 1e6} USDC в Solana Devnet, reference ${t.reference}`);
+    return t;
+  }
+
+  async function confirmTopup(reference: string, body: any) {
+    const { signature } = body ?? {};
+    if (!ADDRESS.test(reference) || typeof signature !== 'string' || !SIGNATURE.test(signature)) {
+      throw new ApiError(400, 'bad_request', 'Нужны reference и signature транзакции (base58)');
+    }
+    const before = await topup(reference);
+    if (before.status === 'credited') return before;
+    let t;
+    try {
+      t = await deps.wallet(`/topups/${reference}/confirm`, { signature });
+    } catch (e) {
+      log('topup_rejected', null, `Транзакция ${signature} не подходит к reference ${reference}: ${e}`);
+      throw new ApiError(409, 'topup_not_verified', 'Транзакция не найдена в Devnet или сумма не совпала');
+    }
+    log('topup_credited', null, `Пополнение ${t.amount / 100} ₾ зачислено, транзакция Devnet ${signature}`);
+    return t;
+  }
+
   async function paymentCallback(body: any) {
     const { purchaseId, operation, status, receipt } = body ?? {};
     if (!['payment', 'refund'].includes(operation) || !['success', 'failed', 'pending'].includes(status)) {
@@ -357,13 +400,19 @@ export function createControl(dbPath: string, deps: Deps) {
     if (!r.paid || !['paying', 'paid'].includes(r.status) || (r.orderId && r.orderId !== orderId)) {
       throw new ApiError(409, 'bad_state', 'Для этой покупки нет оплаченного заказа');
     }
+    // Деньги и так возвращаются целиком: открытая жалоба на эту покупку больше не ждёт решения ребёнка.
+    if (db.prepare("UPDATE disputes SET status = 'closed' WHERE purchaseId = ? AND status = 'open'").run(purchaseId).changes) {
+      log('dispute_closed', purchaseId, 'Жалоба закрыта: товара нет, деньги возвращаются');
+    }
     await startRefund(purchaseId, 'Товара не оказалось, возвращаем деньги');
     return get(purchaseId);
   }
 
   return {
     mandate, setMandate, purchase, confirm, reject, get, paymentCallback, shopCallback,
-    openDispute, dossier, refundDispute, declineDispute,
+    openDispute, dossier, refundDispute, declineDispute, requestTopup, confirmTopup, topup,
+    balance: () => deps.wallet('/balance'),
+    topups: () => deps.wallet('/topups'),
     list: () => (db.prepare('SELECT * FROM purchases ORDER BY rowid').all() as any[]).map(view),
     events: (after: number) => db.prepare('SELECT * FROM events WHERE id > ? ORDER BY id').all(after),
     close: () => db.close(),

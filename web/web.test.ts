@@ -16,37 +16,90 @@ async function setup() {
     seen.push({ url: req.url!, method: req.method!, auth: req.headers.authorization });
     const body = req.url === '/mandate'
       ? { budget: 30000, spent: 5000, perPurchaseLimit: 5000, categories: ['grocery'], validUntil: '2026-12-31', signature: 'jws', ownerKey: {} }
-      : { ok: true };
+      : req.url === '/topups'
+        ? { topups: [{ reference: 'Ref1', amount: 2700, usdc: 10_000_000, status: 'pending', url: 'solana:Abc?amount=10&reference=Ref1' }, { reference: 'Ref0', status: 'credited', url: 'solana:x', signature: 'Sig0' }] }
+        : { ok: true };
     res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(body));
   });
   const up = await listen(upstream);
-  const web = createWeb({ agentUrl: up, controlUrl: up, shopsUrl: up, ownerToken: 'owner-secret', childPassword: 'pw' });
+  const web = createWeb({ agentUrl: up, controlUrl: up, shopsUrl: up, ownerToken: 'owner-secret', dbPath: ':memory:' });
   const url = await listen(web);
   const call = (path: string, init: RequestInit = {}) => fetch(url + path, init);
   const json = (method: string, body: unknown, cookie = '') =>
     ({ method, headers: { 'content-type': 'application/json', cookie }, body: JSON.stringify(body) });
-  return { seen, call, json, close: () => { web.close(); upstream.close(); } };
+  // Регистрация возвращает cookie сессии; код родителя нужен ребёнку.
+  const register = async (role: string, login: string, code?: string) => {
+    const res = await call('/api/register', json('POST', { role, login, password: 'password-1', code }));
+    return { res, cookie: res.headers.get('set-cookie')?.split(';')[0] ?? '' };
+  };
+  const family = async () => {
+    const parent = (await register('parent', 'mom')).cookie;
+    const { code } = await (await call('/api/me/parent', { headers: { cookie: parent } })).json() as any;
+    const child = (await register('child', 'kid', code)).cookie;
+    return { parent, child, code };
+  };
+  return { seen, call, json, register, family, close: () => { web.close(); upstream.close(); } };
 }
 
-test('без пароля панель ребёнка закрыта, мамин чат открыт и не получает токен ребёнка', async () => {
-  const { seen, call, json, close } = await setup();
+test('ребёнок связывается с родителем только по коду; в семье по одному аккаунту', async () => {
+  const { call, json, register, close } = await setup();
   try {
-    assert.equal((await call('/api/mandate')).status, 401);
-    assert.equal((await call('/api/purchases/x/confirm', json('POST', {}))).status, 401);
-    assert.equal((await call('/api/login', json('POST', { password: 'wrong' }))).status, 401);
-    assert.equal((await call('/api/chat', json('POST', { sessionId: 's', message: 'm' }))).status, 200);
-    assert.equal((await call('/api/chat/s/messages?after=2')).status, 200);
+    const error = async (p: Promise<{ res: Response }>) => ((await (await p).res.json()) as any).error?.code;
+    assert.equal(await error(register('child', 'kid', 'AAAAAAAA')), 'bad_code'); // родителя ещё нет
+    assert.equal(await error(register('child', 'kid')), 'bad_code');
+    const mom = await register('parent', 'Mom');
+    assert.match(mom.res.headers.get('set-cookie')!, /^sid_parent=[^;]+; HttpOnly; SameSite=Strict/);
+    const me = async (role: string, cookie: string) => await (await call(`/api/me/${role}`, { headers: { cookie } })).json() as any;
+    const before = await me('parent', mom.cookie);
+    assert.match(before.code, /^[A-Z2-9]{8}$/);
+    assert.equal(before.child, null);
+    assert.equal(await error(register('parent', 'other')), 'parent_exists');
+    assert.equal(await error(register('child', 'kid', 'WRONG234')), 'bad_code');
+    assert.equal(await error(register('child', 'mom', before.code)), 'login_taken');
+    const kid = await register('child', 'kid', before.code.toLowerCase());
+    assert.equal(kid.res.status, 200);
+    assert.deepEqual(await me('child', kid.cookie), { login: 'kid', parent: 'mom' });
+    assert.equal((await me('parent', mom.cookie)).child, 'kid');
+    assert.equal(await error(register('child', 'kid2', before.code)), 'child_exists');
+
+    assert.equal((await call('/api/login', json('POST', { login: 'kid', password: 'password-2' }))).status, 401);
+    assert.equal((await call('/api/login', json('POST', { login: 'nobody', password: 'password-1' }))).status, 401);
+    const login = await call('/api/login', json('POST', { login: ' MOM ', password: 'password-1' }));
+    assert.deepEqual(await login.json(), { role: 'parent' });
+    await call('/api/logout', json('POST', { role: 'child' }, kid.cookie));
+    assert.equal((await call('/api/me/child', { headers: { cookie: kid.cookie } })).status, 401);
+  } finally { close(); }
+});
+
+test('слабый пароль и плохой логин не принимаются', async () => {
+  const { call, json, close } = await setup();
+  try {
+    for (const body of [{ role: 'parent', login: 'mom', password: 'short' }, { role: 'parent', login: 'a b', password: 'password-1' }, { role: 'admin', login: 'mom', password: 'password-1' }]) {
+      assert.equal((await call('/api/register', json('POST', body))).status, 400);
+    }
+  } finally { close(); }
+});
+
+test('без входа всё закрыто; мама не попадает в панель ребёнка; чат не получает токен ребёнка', async () => {
+  const { seen, call, json, family, close } = await setup();
+  try {
+    for (const path of ['/api/mandate', '/api/products', '/api/limits', '/api/orders', '/api/chat/s/messages']) assert.equal((await call(path)).status, 401);
+    assert.equal((await call('/api/chat', json('POST', {}))).status, 401);
+    const { parent, child } = await family();
+    assert.equal((await call('/api/mandate', { headers: { cookie: parent } })).status, 401);
+    assert.equal((await call('/api/mandate', { headers: { cookie: parent.replace('sid_parent', 'sid_child') } })).status, 401);
+    assert.equal((await call('/api/purchases/x/confirm', json('POST', {}, parent))).status, 401);
+    assert.equal((await call('/api/products', { headers: { cookie: child } })).status, 401);
+    assert.equal((await call('/api/chat', json('POST', { sessionId: 's', message: 'm' }, parent))).status, 200);
+    assert.equal((await call('/api/chat/s/messages?after=2', { headers: { cookie: parent } })).status, 200);
     assert.deepEqual(seen.map((s) => [s.method, s.url, s.auth]), [['POST', '/chat', undefined], ['GET', '/chat/s/messages?after=2', undefined]]);
   } finally { close(); }
 });
 
 test('после входа запросы идут в control с токеном ребёнка, а браузер его не видит', async () => {
-  const { seen, call, json, close } = await setup();
+  const { seen, call, json, family, close } = await setup();
   try {
-    const login = await call('/api/login', json('POST', { password: 'pw' }));
-    const cookie = login.headers.get('set-cookie')!;
-    assert.match(cookie, /HttpOnly; SameSite=Strict/);
-    const sid = cookie.split(';')[0];
+    const sid = (await family()).child;
     const res = await call('/api/events?after=3', { headers: { cookie: sid } });
     assert.doesNotMatch(await res.text(), /owner-secret/);
     await call('/api/purchases/p-1/confirm', json('POST', { confirmation: 'x.y.z' }, sid));
@@ -62,36 +115,59 @@ test('после входа запросы идут в control с токеном
   } finally { close(); }
 });
 
-test('витрина мамы без входа: каталог и только лимиты из мандата', async () => {
-  const { seen, call, close } = await setup();
+test('витрина мамы: каталог и только лимиты из мандата', async () => {
+  const { seen, call, family, close } = await setup();
   try {
-    assert.equal((await call('/api/products?q=x')).status, 200);
-    assert.deepEqual(await (await call('/api/limits')).json(),
+    const init = { headers: { cookie: (await family()).parent } };
+    assert.equal((await call('/api/products?q=x', init)).status, 200);
+    assert.deepEqual(await (await call('/api/limits', init)).json(),
       { mandate: true, budget: 30000, perPurchaseLimit: 5000, remaining: 25000, categories: ['grocery'], validUntil: '2026-12-31' });
     assert.deepEqual(seen.map((s) => [s.method, s.url, s.auth]), [['GET', '/products?q=x', undefined], ['GET', '/mandate', 'Bearer owner-secret']]);
   } finally { close(); }
 });
 
-test('жалоба мамы открыта без входа, но досье и возврат только ребёнку; заказы без сумм', async () => {
-  const { seen, call, json, close } = await setup();
+test('жалобу открывает мама, но досье и возврат только ребёнку; заказы без сумм', async () => {
+  const { seen, call, json, family, close } = await setup();
   try {
-    const res = await call('/api/orders/p-1/problem', json('POST', { kind: 'damaged' }));
+    const { parent } = await family();
+    assert.equal((await call('/api/orders/p-1/problem', json('POST', {}))).status, 401);
+    const res = await call('/api/orders/p-1/problem', json('POST', { kind: 'damaged' }, parent));
     assert.deepEqual(await res.json(), { ok: true });
-    assert.equal((await call('/api/purchases/p-1/dossier')).status, 401);
-    assert.equal((await call('/api/purchases/p-1/refund', json('POST', {}))).status, 401);
+    assert.equal((await call('/api/purchases/p-1/dossier', { headers: { cookie: parent } })).status, 401);
+    assert.equal((await call('/api/purchases/p-1/refund', json('POST', {}, parent))).status, 401);
     assert.deepEqual(seen.map((s) => [s.method, s.url]), [['POST', '/purchases/p-1/dispute']]);
-    assert.deepEqual(await (await call('/api/orders')).json(), { orders: [] });
+    assert.deepEqual(await (await call('/api/orders', { headers: { cookie: parent } })).json(), { orders: [] });
   } finally { close(); }
 });
 
 test('POST без JSON отклоняется (CSRF), файлы только из списка', async () => {
-  const { call, close } = await setup();
+  const { call, family, close } = await setup();
   try {
     assert.equal((await call('/api/chat', { method: 'POST', body: 'x', headers: { 'content-type': 'text/plain' } })).status, 415);
-    assert.equal((await call('/')).status, 200);
-    assert.match((await call('/child')).headers.get('content-type')!, /text\/html/);
+    assert.equal((await call('/', { redirect: 'manual' })).headers.get('location'), '/login?role=parent');
+    assert.equal((await call('/child', { redirect: 'manual' })).headers.get('location'), '/login?role=child');
+    assert.match((await call('/login')).headers.get('content-type')!, /text\/html/);
+    const { parent, child } = await family();
+    assert.equal((await call('/', { headers: { cookie: parent } })).status, 200);
+    assert.equal((await call('/child', { headers: { cookie: child } })).status, 200);
+    assert.equal((await call('/profile', { redirect: 'manual', headers: { cookie: child } })).status, 302);
+    assert.equal((await call('/child/profile', { redirect: 'manual', headers: { cookie: parent } })).status, 302);
+    assert.equal((await call('/profile', { headers: { cookie: parent } })).status, 200);
+    assert.equal((await call('/child/profile', { headers: { cookie: child } })).status, 200);
     assert.equal((await call('/assets/style.css')).status, 200);
     assert.equal((await call('/assets/..%2Fserver.ts')).status, 404);
     assert.equal((await call('/assets/../server.ts')).status, 404);
   } finally { close(); }
+});
+
+test('пополнение: запросы и баланс видит только ребёнок, QR только у неоплаченного', async () => {
+  const { call, family, seen, close } = await setup();
+  const { parent, child } = await family();
+  assert.equal((await call('/api/topups', { headers: { cookie: parent } })).status, 401);
+  const { topups } = await (await call('/api/topups', { headers: { cookie: child } })).json() as any;
+  assert.match(topups[0].qr, /^data:image\/gif;base64,/);
+  assert.equal(topups[1].qr, null);
+  assert.equal((await call('/api/balance', { headers: { cookie: child } })).status, 200);
+  assert.ok(seen.some((s) => s.url === '/balance' && s.auth === 'Bearer owner-secret'));
+  close();
 });
