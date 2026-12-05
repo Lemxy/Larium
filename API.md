@@ -1,4 +1,4 @@
-# Формат API (ЧЕРНОВИК, не согласован)
+# Формат API между частями
 
 ## Общее
 
@@ -21,7 +21,7 @@ payment -> control  callback: статус платежа
 ```
 
 MCP-сервер с инструментами `search_products`, `request_purchase`, `get_purchase` живёт в `agent/`
-и оборачивает HTTP. Партнёру MCP делать не нужно.
+и оборачивает HTTP.
 
 ## Безопасность
 
@@ -34,7 +34,7 @@ MCP-сервер с инструментами `search_products`, `request_purch
 - `agent -> control`: `AGENT_TOKEN`. `shops -> control`: `SHOP_TOKEN`.
   `control <-> payment`: `INTERNAL_TOKEN`. Все токены в `.env`.
 
-## shops (зона 0APL)
+## shops
 
 `GET /products?q=<текст>` ищет по названию. Один сервис отвечает за все магазины и различает их по `shopId`.
 `deliveryDate` обязателен, если пользователь называет срок.
@@ -54,7 +54,7 @@ MCP-сервер с инструментами `search_products`, `request_purch
 Если товара не оказалось: `POST control/callbacks/shop`
 `{"purchaseId", "orderId", "status": "out_of_stock"}`.
 
-## control (зона Lemxy)
+## control
 
 `GET /mandate`, `PUT /mandate` (только `OWNER_TOKEN`)
 
@@ -107,7 +107,7 @@ MCP-сервер с инструментами `search_products`, `request_purch
   "purchaseId": "...", "message": "..."}]}
 ```
 
-## agent (зона Lemxy)
+## agent
 
 `POST /chat` `{"sessionId", "message"}` -> `{"ok": true}`
 
@@ -119,7 +119,7 @@ MCP-сервер с инструментами `search_products`, `request_purch
 
 Сайт опрашивает раз в 1-2 секунды. Так агент может сам написать о возврате и предложить замену.
 
-## payment (зона Lemxy, сайту и магазинам не нужен)
+## payment (сайту и магазинам не нужен)
 
 `POST /payments` `{"purchaseId", "amount", "description"}`. Для каждой операции `payment` создаёт свой случайный `transferExternalId` и хранит его у себя.
 Платёж и возврат отвечают `{"status": "success" | "failed" | "pending"}`.

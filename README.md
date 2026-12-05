@@ -47,7 +47,7 @@ flowchart LR
 | `control/` | 4003 | Holds the mandate, decides `paying` / `needs_confirmation` / `rejected`, starts payments, refunds, audit log. |
 | `payment/` | 4004 | Transfers through TBC BIS sandbox, idempotency, status polling, refunds. |
 | `shops/` | 4001 | Mock catalogs in Georgian. Until `shops/` lands, `agent/dev-shop.ts` serves a temporary catalog. |
-| `web/` | 3000 | Chat, mandate form, confirm button, audit log. Built by the second team member, in progress. |
+| `web/` | 3000 | Chat, mandate form, confirm button, audit log. In progress. |
 
 The API between parts is in [API.md](API.md).
 
@@ -210,4 +210,4 @@ web/      site (in progress)
 shops/    mock catalogs (in progress)
 ```
 
-Team: Lemxy (agent, control, payment), 0APL (web, shops).
+Team: Lemxy (code), 0APL (design).
