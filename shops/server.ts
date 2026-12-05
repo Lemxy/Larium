@@ -1,7 +1,9 @@
 // Мок-магазины для демо: три вымышленных магазина из catalog.json. Запуск: node run.ts shop
+import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { fileURLToPath } from 'node:url';
+import { newSigningKey, publicJwk, signJws } from '../control/jws.ts';
 
 type Item = {
   productId: string; name: string; category: string; price: number; deliveryDays: number;
@@ -14,7 +16,8 @@ const ID = /^[A-Za-z0-9_-]{1,64}$/;
 const dayInTbilisi = (offset: number, now = Date.now()) =>
   new Date(now + 4 * 3600_000 + offset * 86_400_000).toISOString().slice(0, 10);
 
-export function createShops(catalog: Catalog, callback: Callback, callbackDelayMs = 3000) {
+// shortcut: один ключ на все три мок-магазина и новый при каждом запуске; у настоящего магазина свой постоянный ключ.
+export function createShops(catalog: Catalog, callback: Callback, callbackDelayMs = 3000, signingKey = newSigningKey()) {
   const outOfStock = new Set<string>();
   const orders = new Map<string, { orderId: string; key: string }>(); // purchaseId -> заказ, повтор не создаёт второй
   const view = (shopId: string, shopName: string, p: Item) => ({
@@ -52,6 +55,24 @@ export function createShops(catalog: Catalog, callback: Callback, callbackDelayM
     return { status: 200, data: { orderId, status: 'accepted' } };
   }
 
+  // AP2 checkout_jwt: магазин подписывает корзину и цену, так что ни агент, ни control не могут их изменить.
+  function checkout(body: any) {
+    const { shopId, productId, quantity } = body ?? {};
+    if (![shopId, productId].every((v) => typeof v === 'string' && ID.test(v)) || !Number.isInteger(quantity) || quantity < 1 || quantity > 100) {
+      return { status: 400, data: { error: { code: 'bad_request', message: 'bad_request' } } };
+    }
+    const found = find(shopId, productId);
+    if (!found) return { status: 404, data: { error: { code: 'not_found', message: 'not_found' } } };
+    const p = found.product;
+    const iat = Math.floor(Date.now() / 1000);
+    const checkout_jwt = signJws({
+      iss: shopId, merchant: { id: shopId, name: p.shopName }, jti: randomUUID(), iat, exp: iat + 3600,
+      items: [{ productId, name: p.name, quantity, price: p.price }],
+      total: { amount: p.price * quantity, currency: 'GEL' },
+    }, signingKey);
+    return { status: 200, data: { checkout_jwt } };
+  }
+
   return createServer(async (req, res) => {
     const send = (status: number, data: unknown) =>
       res.writeHead(status, { 'content-type': 'application/json; charset=utf-8' }).end(JSON.stringify(data));
@@ -66,7 +87,8 @@ export function createShops(catalog: Catalog, callback: Callback, callbackDelayM
         const q = (url.searchParams.get('q') ?? '').trim().toLowerCase();
         return void send(200, { products: all().map((x) => x.product).filter((p) => p.name.toLowerCase().includes(q)) });
       }
-      if (req.method === 'POST' && url.pathname === '/orders') {
+      if (req.method === 'GET' && url.pathname === '/jwks') return void send(200, { keys: [publicJwk(signingKey)] });
+      if (req.method === 'POST' && (url.pathname === '/orders' || url.pathname === '/checkout')) {
         let text = '';
         for await (const chunk of req.setEncoding('utf8')) {
           text += chunk;
@@ -74,7 +96,7 @@ export function createShops(catalog: Catalog, callback: Callback, callbackDelayM
         }
         let body: any = null;
         try { body = JSON.parse(text); } catch {}
-        const { status, data } = order(body);
+        const { status, data } = url.pathname === '/orders' ? order(body) : checkout(body);
         return void send(status, data);
       }
       send(404, { error: { code: 'not_found', message: 'not_found' } });

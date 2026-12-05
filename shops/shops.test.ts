@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import type { AddressInfo } from 'node:net';
 import { test } from 'node:test';
+import { verifyJws } from '../control/jws.ts';
 import { createShops } from './server.ts';
 
 const catalog = JSON.parse(readFileSync(new URL('catalog.json', import.meta.url), 'utf8'));
@@ -37,4 +38,14 @@ test('демо: товар пропадает после заказа, прих�
   await new Promise((r) => setTimeout(r, 50));
   assert.deepEqual(events, [{ purchaseId: 'r1', orderId: 'o-r1', status: 'out_of_stock' }]);
   assert.equal((await (await fetch(`${url}/products/shop1/p6`)).json()).inStock, true);
+}));
+
+test('checkout_jwt подписан ключом магазина и фиксирует цену и количество', () => withShops(async (url) => {
+  const { keys } = await (await fetch(`${url}/jwks`)).json();
+  const { checkout_jwt } = await (await post(`${url}/checkout`, { shopId: 'shop2', productId: 'q1', quantity: 2 })).json();
+  const c = verifyJws(checkout_jwt, keys[0]);
+  assert.equal(c.merchant.id, 'shop2');
+  assert.deepEqual(c.total, { amount: 1180, currency: 'GEL' });
+  assert.ok(c.exp > c.iat);
+  assert.equal((await post(`${url}/checkout`, { shopId: 'shop2', productId: 'q1', quantity: 0 })).status, 400);
 }));
