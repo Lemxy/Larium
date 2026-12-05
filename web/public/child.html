@@ -1,0 +1,73 @@
+<!DOCTYPE html>
+<html lang="ka">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Larium: შვილის პანელი</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Noto+Sans+Georgian:wght@400;600&family=Noto+Serif+Georgian:wght@600;900&display=swap">
+<link rel="stylesheet" href="/assets/style.css">
+<script type="module" src="/assets/child.js"></script>
+</head>
+<body class="child-page">
+<header class="masthead">
+  <span class="brand">Larium</span>
+  <a class="switch" href="/">დედის ჩატი</a>
+</header>
+
+<form id="login" class="login" hidden>
+  <h1>შვილის პანელი</h1>
+  <p class="lede">აქ ადგენთ ლიმიტებს და ადასტურებთ ძვირ შესყიდვებს.</p>
+  <label for="password">პაროლი</label>
+  <input id="password" type="password" autocomplete="current-password" required>
+  <button type="submit">შესვლა</button>
+  <p id="login-error" class="error" role="alert"></p>
+</form>
+
+<main id="panel" class="ledger" hidden>
+  <section class="mandate">
+    <h1>მანდატი</h1>
+    <div class="meter">
+      <p class="meter-figure"><span id="spent">0.00</span><small> ₾ დახარჯულია</small></p>
+      <p class="meter-of">ბიუჯეტიდან <span id="budget-of">0.00</span> ₾</p>
+      <div class="meter-bar"><div id="meter-fill"></div></div>
+    </div>
+    <form id="mandate-form" class="mandate-form">
+      <label>თვიური ბიუჯეტი, ₾ <input name="budget" type="number" min="0.01" step="0.01" required></label>
+      <label>ერთი შესყიდვის ლიმიტი, ₾ <input name="perPurchaseLimit" type="number" min="0.01" step="0.01" required></label>
+      <fieldset>
+        <legend>კატეგორიები</legend>
+        <label class="check"><input type="checkbox" name="categories" value="grocery"> სურსათი</label>
+        <label class="check"><input type="checkbox" name="categories" value="pharmacy_otc"> აფთიაქი, ურეცეპტო</label>
+        <label class="check"><input type="checkbox" name="categories" value="household"> საყოფაცხოვრებო</label>
+        <label class="check"><input type="checkbox" name="categories" value="other"> სხვა</label>
+        <p class="note">რეცეპტით გასაცემი წამლები მანდატში ვერ შევა.</p>
+      </fieldset>
+      <label>მოქმედებს ამ დღემდე <input name="validUntil" type="date" required></label>
+      <button type="submit">შენახვა</button>
+      <p class="note">ახალი მანდატი ხარჯს ნულიდან იწყებს.</p>
+      <p id="mandate-msg" class="error" role="status"></p>
+    </form>
+  </section>
+
+  <section class="decisions" aria-labelledby="pending-title">
+    <h2 id="pending-title">ელოდება თქვენს დადასტურებას</h2>
+    <ol id="pending" class="stamps"></ol>
+    <p id="pending-empty" class="note">ახლა არაფერი.</p>
+  </section>
+
+  <section class="purchases" aria-labelledby="purchases-title">
+    <h2 id="purchases-title">შესყიდვები</h2>
+    <table>
+      <thead><tr><th scope="col">პროდუქტი</th><th scope="col">მაღაზია</th><th scope="col" class="num">თანხა</th><th scope="col">სტატუსი</th></tr></thead>
+      <tbody id="purchase-rows"></tbody>
+    </table>
+  </section>
+
+  <section class="journal" aria-labelledby="journal-title">
+    <h2 id="journal-title">ჟურნალი</h2>
+    <ol id="events" class="events"></ol>
+  </section>
+</main>
+</body>
+</html>

@@ -1,0 +1,40 @@
+<!DOCTYPE html>
+<html lang="ka">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Larium</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Noto+Sans+Georgian:wght@400;600&family=Noto+Serif+Georgian:wght@600;900&display=swap">
+<link rel="stylesheet" href="/assets/style.css">
+<script type="module" src="/assets/chat.js"></script>
+</head>
+<body class="chat-page">
+<header class="masthead">
+  <span class="brand">Larium</span>
+  <a class="switch" href="/child">შვილის პანელი</a>
+</header>
+<main class="chat-layout">
+  <section class="intro">
+    <h1>რა გჭირდებათ?</h1>
+    <p class="lede">დაწერეთ ქართულად. ვეძებ სამ მაღაზიაში, ვირჩევ იაფს და ვიხდი შვილის ლიმიტის ფარგლებში.
+      თუ მეტი ღირს, ჯერ შვილს ვკითხავ.</p>
+    <p class="examples-label">მაგალითად:</p>
+    <ul class="examples">
+      <li><button type="button">წიწიბურა და წნევის წამალი გამითავდა</button></li>
+      <li><button type="button">მიყიდე სარეცხი ფხვნილი</button></li>
+      <li><button type="button">რა ხდება ჩემს შეკვეთაზე?</button></li>
+    </ul>
+  </section>
+  <section class="tape" aria-label="საუბარი">
+    <ol id="messages" class="slips" aria-live="polite"></ol>
+    <p id="status" class="tape-status" role="status"></p>
+    <form id="composer" class="composer">
+      <label for="message" class="visually-hidden">შეტყობინება</label>
+      <textarea id="message" rows="2" maxlength="1000" placeholder="მაგ.: პური და ჩაი" required></textarea>
+      <button type="submit">გაგზავნა</button>
+    </form>
+  </section>
+</main>
+</body>
+</html>

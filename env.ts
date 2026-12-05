@@ -7,6 +7,7 @@ export const SECRETS: Record<string, string[]> = {
   control: ['OWNER_TOKEN', 'AGENT_TOKEN', 'SHOP_TOKEN', 'INTERNAL_TOKEN'],
   payment: ['TBC_CLIENT_ID', 'TBC_CLIENT_SECRET', 'INTERNAL_TOKEN'],
   agent: ['GROQ_API_KEY', 'AGENT_TOKEN'],
+  web: ['OWNER_TOKEN', 'CHILD_PASSWORD'],
 };
 const SECRET = /TOKEN|KEY|SECRET|CLIENT_ID|PASSWORD/i;
 
