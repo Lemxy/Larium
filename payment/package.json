@@ -1,0 +1,9 @@
+{
+  "name": "payment",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "start": "node ../run.ts payment",
+    "test": "node --test"
+  }
+}
