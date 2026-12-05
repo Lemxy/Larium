@@ -36,7 +36,8 @@ MCP-сервер с инструментами `search_products`, `request_purch
 
 ## shops (зона 0APL)
 
-`GET /products?q=<текст>&category=<категория>`
+`GET /products?q=<текст>` ищет по названию. Один сервис отвечает за все магазины и различает их по `shopId`.
+`deliveryDate` обязателен, если пользователь называет срок.
 
 ```json
 {"products": [{
@@ -60,15 +61,17 @@ MCP-сервер с инструментами `search_products`, `request_purch
 ```json
 {"budget": 30000, "perPurchaseLimit": 15000,
  "categories": ["grocery", "pharmacy_otc", "household"], "validUntil": "2026-12-31",
- "spent": 650}
+ "spent": 650, "ap2": {"vct": "mandate.payment.open.1", "constraints": [], "iat": 0}}
 ```
 
-`spent` только для чтения.
+`PUT` принимает первые четыре поля и создаёт новый мандат: `spent` начинается с нуля.
+`spent` и `ap2` только для чтения.
 
 `POST /purchases` (агент)
 
 ```json
-{"requestId": "uuid", "shopId": "shop1", "productId": "p42", "quantity": 1, "reason": "почему выбран"}
+{"requestId": "uuid", "shopId": "shop1", "productId": "p42", "quantity": 1, "reason": "почему выбран",
+ "deliverBy": "2026-12-11"}
 ```
 
 Ответ и `GET /purchases/{id}`:
@@ -78,12 +81,15 @@ MCP-сервер с инструментами `search_products`, `request_purch
  "reasonCode": "over_limit", "product": {}}
 ```
 
+`deliverBy` необязателен. Покупка также содержит `shopId`, `productId`, `quantity`, `reason`,
+`paymentMandate` и `paymentReceipt` (или `null`). `GET /purchases` отвечает `{"purchases": [...]}`.
+
 Повтор с тем же `requestId` возвращает ту же покупку.
 
 | `status` | Значение |
 |---|---|
 | `needs_confirmation` | дороже лимита или остатка бюджета, ждём ребёнка |
-| `rejected` | причина в `reasonCode`: категория, срок мандата, нет в наличии, изменилась цена, отказ |
+| `rejected` | причина в `reasonCode`: категория, срок мандата, нет в наличии, доставка позже срока, изменилась цена, отказ |
 | `paying` | платёж отправлен |
 | `paid` | оплачено, заказ принят |
 | `failed` | банк отклонил, деньги не списаны |
@@ -115,11 +121,24 @@ MCP-сервер с инструментами `search_products`, `request_purch
 
 ## payment (зона Lemxy, сайту и магазинам не нужен)
 
-`POST /payments` `{"purchaseId", "amount", "description"}`. `purchaseId` идёт в `transferExternalId`.
+`POST /payments` `{"purchaseId", "amount", "description"}`. Для каждой операции `payment` создаёт свой случайный `transferExternalId` и хранит его у себя.
 Платёж и возврат отвечают `{"status": "success" | "failed" | "pending"}`.
 Для `pending` потом приходит `POST control/callbacks/payment`
 `{"purchaseId", "operation": "payment" | "refund", "status"}`.
 `POST /payments/{purchaseId}/refund`, `GET /payments/{purchaseId}`, `GET /balance`.
+
+## AP2
+
+Мандаты сделаны в духе AP2 v0.2 (`control/ap2.ts`): открытый `mandate.payment.open.1`
+с ограничениями `payment.amount_range`, `payment.budget`, `payment.execution_date` и своим
+`ge.larium.allowed_categories`; на каждый платёж закрытый `mandate.payment.1` и квитанция.
+Это **не полное соответствие**: нет SD-JWT, подписей ES256, `cnf`, `checkout_jwt` и подписанных квитанций.
+Подтверждение человеком при превышении лимита это наш шаг, AP2 его не описывает.
+
+## Запуск
+
+`npm start` в корне поднимает все сервисы, `npm test` запускает тесты, `npm run e2e` сквозную проверку.
+Сначала `npm install` в `agent/`. Секреты из `.env` каждый сервис получает только свои (`env.ts`).
 
 ## Позже
 
