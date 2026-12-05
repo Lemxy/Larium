@@ -179,7 +179,7 @@ customer authentication is the child's confirmation, and deferred or recurring p
 | Refund | A reverse transfer from the shop's test account to the family's. Real sandbox call, but a real refund would be the merchant's job. |
 | Family balance | **Mocked.** A virtual GEL balance in `payment/` (`MOCK_START_BALANCE` plus top-ups, minus payments, plus refunds), because the sandbox does not return the family account's balance. A purchase the balance cannot cover is refused before the bank (`insufficient_funds`). |
 | Payment callbacks | BIS has no callbacks, so `payment/` polls transfer status and calls control itself. |
-| Shops | **Mocked.** Fictional shops in `shops/catalog.json`, illustrative prices. Rice is set to go out of stock after an order, to show the refund. |
+| Shops | **Mocked.** Fictional shops in `shops/catalog.json`: 77 items, 26 of them in both markets at different prices and delivery dates, so the agent has something to compare. Prices are approximate Tbilisi shelf prices, not taken from any real shop. Rice is set to go out of stock after an order, to show the refund. |
 | Solana top-up | **Real on Devnet**, never mainnet. `payment/` creates a Solana Pay transfer request with a unique `reference`; the child pays test USDC (Circle's Devnet mint) with Phantom or Solflare by scanning the QR in the panel. The agent itself finds the transaction by `reference` over Devnet JSON-RPC and checks recipient, token and amount; `payment/` checks it again before crediting. |
 | USDC to GEL exchange | **Mocked.** A fixed rate of 2.70 GEL per USDC in `payment/solana.ts`. A real product would need a licensed exchange provider here. |
 
@@ -255,6 +255,9 @@ do not depend on them. Splitting one large purchase into several turns is limite
 - The child's signing key lives in one browser. A new device or cleared site data means no key: today the fix is
   a new control database. Next step: register a second device, signed by the first.
 - AP2 parts we skipped: SD-JWT format and selective disclosure (see above).
+- Shops are mocks. A real shop plugs in by implementing five calls (catalog, signed checkout, order, out-of-stock
+  callback, published key), described in [API.md](API.md) under "Как подключить настоящий магазин". The agent and
+  control need no changes, except a per-shop address and key, which today is one `SHOPS_URL` for all three mocks.
 - The agent's key is a file next to the agent (`agent/agent-key.pem`, git-ignored). If it is lost, the child signs a
   new mandate with the new key in `cnf`.
 - Secrets are separated by environment variables per process, not by OS users or containers: the agent's

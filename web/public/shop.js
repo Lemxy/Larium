@@ -2,6 +2,8 @@
 // «ყიდვა» отправляет корзину агенту в чат, а дальше всё идёт через control, как при обычном сообщении.
 // Текст вставляется только через textContent.
 import { send } from './chat.js';
+// shortcut: русские названия для поиска берём из временного словаря KA/RU; убирая translate.js, убрать и это.
+import { toRu } from './translate.js';
 
 const $ = (id) => document.getElementById(id);
 const gel = (tetri) => `${(tetri / 100).toFixed(2)} ₾`;
@@ -47,7 +49,7 @@ function cheapest(list) {
 
 function renderTags() {
   const q = $('q').value.trim().toLowerCase();
-  const shown = cheapest(products.filter((p) => p.inStock && (!category || GROUP[p.category] === category) && p.name.toLowerCase().includes(q)));
+  const shown = cheapest(products.filter((p) => p.inStock && (!category || GROUP[p.category] === category) && [p.name, toRu(p.name)].some((n) => n.toLowerCase().includes(q))));
   shown.sort((a, b) => ORDER.indexOf(a.p.category) - ORDER.indexOf(b.p.category));
   const list = $('tags');
   list.replaceChildren(...shown.map(({ p, other }) => {
@@ -143,11 +145,10 @@ async function loadLimits() {
     const res = await fetch('/api/limits');
     if (!res.ok) throw new Error(String(res.status));
     limits = await res.json();
-    $('limit-one').textContent = limits.mandate ? gel(limits.perPurchaseLimit) : 'ჯერ არ არის';
     $('limit-left').textContent = limits.mandate ? gel(limits.remaining) : 'ჯერ არ არის';
     $('limit-bar').style.width = limits.mandate ? `${(100 * limits.remaining) / limits.budget}%` : '0';
   } catch {
-    $('limit-one').textContent = $('limit-left').textContent = 'ვერ ჩაიტვირთა';
+    $('limit-left').textContent = 'ვერ ჩაიტვირთა';
   }
 }
 
