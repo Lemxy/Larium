@@ -7,9 +7,9 @@ import { createShops } from './server.ts';
 
 const catalog = JSON.parse(readFileSync(new URL('catalog.json', import.meta.url), 'utf8'));
 
-async function withShops(fn: (url: string, events: any[]) => Promise<void>) {
+async function withShops(fn: (url: string, events: any[]) => Promise<void>, stageMs?: number) {
   const events: any[] = [];
-  const server = createShops(catalog, async (e) => { events.push(e); }, 10).listen(0, '127.0.0.1');
+  const server = createShops(catalog, async (e) => { events.push(e); }, 10, undefined, stageMs).listen(0, '127.0.0.1');
   await new Promise((r) => server.once('listening', r));
   try { await fn(`http://127.0.0.1:${(server.address() as AddressInfo).port}`, events); } finally { server.close(); }
 }
@@ -49,3 +49,14 @@ test('checkout_jwt подписан ключом магазина и фикси�
   assert.ok(c.exp > c.iat);
   assert.equal((await post(`${url}/checkout`, { shopId: 'shop2', productId: 'q1', quantity: 0 })).status, 400);
 }));
+
+test('этапы заказа идут по порядку и останавливаются на доставке; чужой заказ не найден', () => withShops(async (url) => {
+  const stage = async (id: string) => (await fetch(`${url}/orders/${id}`)).json();
+  await post(`${url}/orders`, { purchaseId: 't1', shopId: 'shop1', productId: 'p1', quantity: 1 });
+  assert.equal((await stage('t1')).stage, 'ordered');
+  await new Promise((r) => setTimeout(r, 75));
+  assert.equal((await stage('t1')).stage, 'collected');
+  await new Promise((r) => setTimeout(r, 250));
+  assert.deepEqual(await stage('t1'), { orderId: 'o-t1', stage: 'delivered' });
+  assert.equal((await fetch(`${url}/orders/nope`)).status, 404);
+}, 50));

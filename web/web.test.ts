@@ -18,7 +18,12 @@ async function setup() {
       ? { budget: 30000, spent: 5000, perPurchaseLimit: 5000, categories: ['grocery'], validUntil: '2026-12-31', signature: 'jws', ownerKey: {} }
       : req.url === '/topups'
         ? { topups: [{ reference: 'Ref1', amount: 2700, usdc: 10_000_000, status: 'pending', url: 'solana:Abc?amount=10&reference=Ref1' }, { reference: 'Ref0', status: 'credited', url: 'solana:x', signature: 'Sig0' }] }
-        : { ok: true };
+        : req.url === '/purchases'
+          ? { purchases: [
+            { purchaseId: 'p-2', status: 'paid', quantity: 2, total: 900, product: { name: 'რძე' }, dispute: null },
+            { purchaseId: 'p-3', status: 'rejected', quantity: 1, total: 22000, product: { name: 'ყურსასმენი' }, dispute: null },
+          ] }
+          : req.url === '/orders/p-2' ? { orderId: 'o-p-2', stage: 'packed' } : { ok: true };
     res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(body));
   });
   const up = await listen(upstream);
@@ -136,7 +141,9 @@ test('жалобу открывает мама, но досье и возвра�
     assert.equal((await call('/api/purchases/p-1/dossier', { headers: { cookie: parent } })).status, 401);
     assert.equal((await call('/api/purchases/p-1/refund', json('POST', {}, parent))).status, 401);
     assert.deepEqual(seen.map((s) => [s.method, s.url]), [['POST', '/purchases/p-1/dispute']]);
-    assert.deepEqual(await (await call('/api/orders', { headers: { cookie: parent } })).json(), { orders: [] });
+    assert.deepEqual(await (await call('/api/orders', { headers: { cookie: parent } })).json(), { orders: [
+      { purchaseId: 'p-2', name: 'რძე', quantity: 2, status: 'paid', dispute: null, stage: 'packed' },
+    ] });
   } finally { close(); }
 });
 

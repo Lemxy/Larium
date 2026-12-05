@@ -16,9 +16,6 @@
 <header class="masthead">
   <a class="sign" href="/" aria-label="Larium, მთავარი"><span class="sign-ka">ლარიუმი</span><span class="sign-en">LARIUM</span></a>
   <p class="tagline">ვეძებ სამ მაღაზიაში და ვყიდულობ იაფს</p>
-  <ul class="limits" id="limits" aria-label="გადამხდელის ლიმიტები">
-    <li class="left">ბიუჯეტიდან დარჩა: <b id="limit-left">...</b><span class="bar" aria-hidden="true"><span id="limit-bar"></span></span></li>
-  </ul>
   <a class="switch" href="#orders-title">ჩემი შეკვეთები</a>
   <a class="switch" href="/child">გადამხდელის პანელი</a>
   <a class="profile-btn" href="/profile">პროფილი</a>
@@ -63,14 +60,11 @@
   </main>
 
   <aside class="side">
-    <section class="box cart" aria-labelledby="cart-title">
-      <h2 id="cart-title">კალათა</h2>
-      <p class="note" id="cart-empty">ჯერ ცარიელია. აირჩიეთ ფასის ბარათიდან.</p>
-      <ul class="cart-lines" id="cart-lines"></ul>
-      <p class="cart-row"><span>მოიტანენ</span><b id="cart-when">-</b></p>
-      <p class="cart-total"><span>სულ</span><b id="cart-total">0.00 ₾</b></p>
-      <button type="button" class="btn-blue btn-wide" id="buy" disabled>ყიდვა</button>
-      <p class="note">ყიდულობს აგენტი. ლიმიტზე მეტს ჯერ გადამხდელი ადასტურებს.</p>
+    <section class="box budget" aria-labelledby="budget-title">
+      <h2 id="budget-title">ბიუჯეტიდან დარჩა</h2>
+      <p class="budget-left"><b id="limit-left">...</b></p>
+      <span class="bar" aria-hidden="true"><span id="limit-bar"></span></span>
+      <p class="note">ბიუჯეტს გადამხდელი აწესებს.</p>
     </section>
 
     <section class="box chat" aria-labelledby="chat-title">
@@ -87,6 +81,16 @@
         <textarea id="message" rows="2" maxlength="1000" placeholder="დაწერეთ ქართულად" required></textarea>
         <button type="submit">გაგზავნა</button>
       </form>
+    </section>
+
+    <section class="box cart" aria-labelledby="cart-title">
+      <h2 id="cart-title">კალათა</h2>
+      <p class="note" id="cart-empty">ჯერ ცარიელია. აირჩიეთ ფასის ბარათიდან.</p>
+      <ul class="cart-lines" id="cart-lines"></ul>
+      <p class="cart-row"><span>მოიტანენ</span><b id="cart-when">-</b></p>
+      <p class="cart-total"><span>სულ</span><b id="cart-total">0.00 ₾</b></p>
+      <button type="button" class="btn-blue btn-wide" id="buy" disabled>ყიდვა</button>
+      <p class="note">ყიდულობს აგენტი. ლიმიტზე მეტს ჯერ გადამხდელი ადასტურებს.</p>
     </section>
   </aside>
 </div>

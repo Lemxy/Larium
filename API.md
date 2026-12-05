@@ -58,12 +58,15 @@ MCP-сервер с инструментами `search_products`, `request_purch
 `POST /orders` `{"purchaseId", "shopId", "productId", "quantity"}` -> `{"orderId", "status": "accepted"}`.
 Повтор с тем же `purchaseId` не создаёт второй заказ.
 
+`GET /orders/{purchaseId}` -> `{"orderId", "stage"}`, этап доставки для мамы: `ordered`, `collected`, `packed`,
+`shipped`, `delivered`. МОК: этапы идут сами, по 30 секунд на этап, чтобы их было видно на демо.
+
 Если товара не оказалось: `POST control/callbacks/shop`
 `{"purchaseId", "orderId", "status": "out_of_stock"}`.
 
 ### Как подключить настоящий магазин
 
-Агент и control не знают, что магазины мок: они видят только эти пять вызовов. Настоящему магазину нужно:
+Агент и control не знают, что магазины мок: они видят только эти вызовы. Настоящему магазину нужно:
 
 1. Отдавать каталог: `GET /products?q=` и `GET /products/{shopId}/{productId}` в формате выше, с категорией из
    нашего списка (`grocery`, `pharmacy_otc`, `pharmacy_rx`, `household`, `other`). Категорию назначает магазин,
@@ -72,6 +75,7 @@ MCP-сервер с инструментами `search_products`, `request_purch
    Без этой подписи control не платит: цену и получателя он берёт из корзины, а не от агента.
 3. Принимать заказ (`POST /orders`), идемпотентно по `purchaseId`.
 4. Сообщать control, если товара нет, с `SHOP_TOKEN`.
+5. По желанию отдавать этап доставки (`GET /orders/{purchaseId}`); без него у заказа просто нет шкалы.
 
 Магазину не нужны ни мандат, ни банковские ключи, ни доступ к `payment/`: деньги двигает только control.
 
@@ -90,7 +94,7 @@ MCP-сервер с инструментами `search_products`, `request_purch
 `GET /api/me/parent` -> `{"login", "code", "child"}`, `GET /api/me/child` -> `{"login", "parent"}`.
 Cookie `sid_parent` и `sid_child` (HttpOnly, SameSite=Strict). Страницы `/`, `/profile` (родитель) и `/child`, `/child/profile` (ребёнок) без своей cookie ведут на `/login`.
 Только родитель: `/api/chat`, `/api/chat/{sessionId}/messages`, `GET /api/orders` (последние 6 оплаченных: `purchaseId`,
-название, количество, статус, статус жалобы `dispute` или `null`), `POST /api/orders/{id}/problem` (жалоба), `GET /api/products?q=` (каталог `shops`) и `GET /api/limits` ->
+название, количество, статус, статус жалобы `dispute` или `null`, этап доставки `stage` из `shops` или `null`), `POST /api/orders/{id}/problem` (жалоба), `GET /api/products?q=` (каталог `shops`) и `GET /api/limits` ->
 `{"mandate": true, "budget", "perPurchaseLimit", "remaining", "categories", "validUntil"}` или `{"mandate": false}`: только лимиты из мандата, без покупок и подписей.
 Только ребёнок: `/api/mandate`, `/api/purchases`, `/api/purchases/{id}/confirm|reject|dossier|refund|dispute-decline`,
 `/api/events`, `GET /api/agent-key` (ключ агента для `cnf`).

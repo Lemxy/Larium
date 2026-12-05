@@ -61,15 +61,12 @@ input, textarea {
 .sign-ka { font: 900 1.7rem/1 var(--text); }
 .sign-en { font: 800 .62rem/1.4 var(--text); letter-spacing: .25em; margin-top: 4px; }
 .tagline { margin: 0; flex: 1 1 7em; max-width: 15em; font-size: .95rem; }
-.limits { list-style: none; margin: 0 0 0 auto; padding: 0; display: flex; flex-wrap: wrap; align-items: stretch; gap: 10px; }
-.limits li { display: grid; align-content: center; max-width: 13em; border: 2px solid var(--ink); background: #fff; padding: 4px 12px; font-size: .8rem; }
-.limits b { font-size: 1.15rem; line-height: 1.3; }
-.limits .left { min-width: 13em; }
-.limits .left b { font-size: 1.5rem; }
+.budget-left { margin: 0 0 8px; }
+.budget-left b { font: 400 2.2rem/1 var(--price); }
 .bar { display: block; height: 6px; background: var(--wall-line); }
 .bar span { display: block; height: 100%; width: 0; background: var(--blue); }
-.limits + .switch { margin-left: 0; }
 .switch { margin-left: auto; color: var(--ink); font-weight: 800; font-size: .95rem; }
+.switch + .switch { margin-left: 0; }
 /* временный переключатель KA/RU (translate.js) */
 .lang { background: #fff; color: var(--ink); padding: .2em .7em; font-size: .85rem; }
 .lang:hover { color: #fff; }
@@ -132,6 +129,21 @@ section h2 { font-size: clamp(1.5rem, 2.4vw, 2rem); }
 .orders { list-style: none; margin: 14px 0 0; padding: 0; display: grid; gap: 10px; }
 .order { display: grid; grid-template-columns: 1fr auto; gap: 6px 14px; align-items: center; background: var(--paper); border: 2px solid var(--ink); padding: 12px 14px; }
 .order-status { font-weight: 800; font-size: .9rem; }
+.track { grid-column: 1 / -1; list-style: none; margin: 4px 0 2px; padding: 0; display: grid; grid-template-columns: repeat(5, 1fr); }
+.track li { position: relative; padding-top: 22px; text-align: center; font-size: .8rem; line-height: 1.3; color: var(--muted); }
+/* линия между этапами: у пройденного синяя, у текущего синяя только слева */
+.track li::before { content: ''; position: absolute; top: 6px; left: 0; right: 0; height: 4px; background: var(--wall-line); }
+.track li:first-child::before { left: 50%; }
+.track li:last-child::before { right: 50%; }
+.track li::after { content: ''; position: absolute; top: 1px; left: 50%; width: 14px; height: 14px; margin-left: -7px; background: var(--paper); border: 2px solid var(--muted); }
+.track .done { color: var(--ink); }
+.track .done::before { background: var(--blue); }
+.track [aria-current]::before { background: linear-gradient(90deg, var(--blue) 50%, var(--wall-line) 50%); }
+.track li:first-child[aria-current]::before { background: var(--wall-line); }
+.track li:last-child[aria-current]::before { background: var(--blue); }
+.track .done::after { background: var(--blue); border-color: var(--blue); }
+.track [aria-current] { font-weight: 800; }
+.track [aria-current]::after { top: -1px; width: 18px; height: 18px; margin-left: -9px; border-color: var(--ink); }
 .order-actions { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 8px; }
 .order-actions button { background: #fff; color: var(--ink); font-size: .9rem; }
 .order-actions button:hover { background: var(--ink); color: var(--paper); border-color: var(--ink); }
@@ -279,8 +291,6 @@ td { padding: 8px 10px; border-bottom: 1px solid var(--wall-line); vertical-alig
   .shop-layout { grid-template-columns: 1fr; }
   .side { position: static; max-height: none; overflow: visible; }
   .chat .slips { max-height: 60vh; }
-  .limits { margin-left: 0; flex-basis: 100%; order: 3; }
-  .limits + .switch { margin-left: auto; }
   .ledger { grid-template-columns: 1fr; grid-template-areas: "decisions" "mandate" "purchases" "journal"; }
 }
 @media (max-width: 520px) {
@@ -288,4 +298,5 @@ td { padding: 8px 10px; border-bottom: 1px solid var(--wall-line); vertical-alig
   .search-row button { padding: .7em; }
   .tags { grid-template-columns: 1fr 1fr; gap: 18px 12px; }
   .tag-price { font-size: 1.9rem; }
+  .track li:not([aria-current]) { color: transparent; } /* длинные грузинские подписи не помещаются: видна только текущая */
 }

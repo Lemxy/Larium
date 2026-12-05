@@ -16,10 +16,16 @@ const ID = /^[A-Za-z0-9_-]{1,64}$/;
 const dayInTbilisi = (offset: number, now = Date.now()) =>
   new Date(now + 4 * 3600_000 + offset * 86_400_000).toISOString().slice(0, 10);
 
+// Этапы заказа для отслеживания у мамы.
+export const STAGES = ['ordered', 'collected', 'packed', 'shipped', 'delivered'] as const;
+
 // shortcut: один ключ на все три мок-магазина и новый при каждом запуске; у настоящего магазина свой постоянный ключ.
-export function createShops(catalog: Catalog, callback: Callback, callbackDelayMs = 3000, signingKey = newSigningKey()) {
+// МОК: этапы заказа идут сами по таймеру stageMs (по умолчанию 30 секунд на этап, чтобы показать на демо),
+// настоящий магазин сообщал бы их сам.
+export function createShops(catalog: Catalog, callback: Callback, callbackDelayMs = 3000, signingKey = newSigningKey(), stageMs = 30_000) {
   const outOfStock = new Set<string>();
-  const orders = new Map<string, { orderId: string; key: string }>(); // purchaseId -> заказ, повтор не создаёт второй
+  const orders = new Map<string, { orderId: string; key: string; at: number }>(); // purchaseId -> заказ, повтор не создаёт второй
+  const stage = (at: number) => STAGES[Math.min(STAGES.length - 1, Math.floor((Date.now() - at) / stageMs))];
   const view = (shopId: string, shopName: string, p: Item) => ({
     shopId, shopName, productId: p.productId, name: p.name, description: p.description ?? p.name,
     category: p.category, price: p.price, inStock: !outOfStock.has(`${shopId}/${p.productId}`),
@@ -42,7 +48,7 @@ export function createShops(catalog: Catalog, callback: Callback, callbackDelayM
     if (!found) return { status: 404, data: { error: { code: 'not_found', message: 'not_found' } } };
     if (!found.product.inStock) return { status: 409, data: { error: { code: 'out_of_stock', message: 'out_of_stock' } } };
     const orderId = `o-${purchaseId}`;
-    orders.set(purchaseId, { orderId, key });
+    orders.set(purchaseId, { orderId, key, at: Date.now() });
     if (found.item.demo?.outOfStockAfterOrder) {
       // Демо сбоя: заказ принят, потом склад сообщает, что товара нет. После callback товар «привозят»
       // снова, чтобы сценарий можно было повторить без перезапуска.
@@ -86,6 +92,10 @@ export function createShops(catalog: Catalog, callback: Callback, callbackDelayM
         }
         const q = (url.searchParams.get('q') ?? '').trim().toLowerCase();
         return void send(200, { products: all().map((x) => x.product).filter((p) => p.name.toLowerCase().includes(q)) });
+      }
+      if (req.method === 'GET' && a === 'orders' && shopId && !productId) {
+        const o = orders.get(shopId); // здесь shopId это purchaseId из пути /orders/{purchaseId}
+        return void (o ? send(200, { orderId: o.orderId, stage: stage(o.at) }) : send(404, { error: { code: 'not_found', message: 'not_found' } }));
       }
       if (req.method === 'GET' && url.pathname === '/jwks') return void send(200, { keys: [publicJwk(signingKey)] });
       if (req.method === 'POST' && (url.pathname === '/orders' || url.pathname === '/checkout')) {

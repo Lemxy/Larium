@@ -146,10 +146,19 @@ export function createWeb({ agentUrl, controlUrl, shopsUrl, ownerToken, dbPath }
         return void json(200, { mandate: true, budget: m.budget, perPurchaseLimit: m.perPurchaseLimit, remaining: Math.max(0, m.budget - m.spent), categories: m.categories, validUntil: m.validUntil });
       }
 
-      // Заказы мамы: только название, количество и статус, без сумм, подписей и журнала.
+      // Заказы мамы: только название, количество, статус и этап доставки, без сумм, подписей и журнала.
       if (req.method === 'GET' && path === '/api/orders') {
-        const orders = ((await fromControl('/purchases')).purchases ?? []).filter((p: any) => ['paid', 'refunding', 'refunded'].includes(p.status))
-          .slice(-6).reverse().map((p: any) => ({ purchaseId: p.purchaseId, name: p.product.name, quantity: p.quantity, status: p.status, dispute: p.dispute?.status ?? null }));
+        const paid = ((await fromControl('/purchases')).purchases ?? []).filter((p: any) => ['paid', 'refunding', 'refunded'].includes(p.status))
+          .slice(-6).reverse();
+        // Этап знает только магазин; если он не ответил, заказ показываем без шкалы.
+        const stageOf = async (p: any) => {
+          if (p.status !== 'paid') return null;
+          const r = await fetch(`${shopsUrl}/orders/${encodeURIComponent(p.purchaseId)}`, { signal: AbortSignal.timeout(5_000), redirect: 'error' }).catch(() => null);
+          return r?.ok ? ((await r.json()).stage ?? null) : null;
+        };
+        const orders = await Promise.all(paid.map(async (p: any) => ({
+          purchaseId: p.purchaseId, name: p.product.name, quantity: p.quantity, status: p.status, dispute: p.dispute?.status ?? null, stage: await stageOf(p),
+        })));
         return void json(200, { orders });
       }
       // Жалобу открывает мама, но денег не двигает: возврат одобряет ребёнок.

@@ -7,6 +7,8 @@ const el = (tag, cls, text) => {
   return n;
 };
 const STATUS = { paid: 'გადახდილია', refunding: 'თანხა ბრუნდება', refunded: 'თანხა დაბრუნდა' };
+// Этапы доставки в порядке shops/server.ts (STAGES).
+const STAGES = [['ordered', 'შეკვეთილია'], ['collected', 'შეგროვდა'], ['packed', 'შეიფუთა'], ['shipped', 'გზაშია'], ['delivered', 'მიტანილია']];
 const CASE = { open: 'საჩივარი გადამხდელთანაა', approved: 'საჩივარი დადასტურდა', declined: 'გადამხდელმა საჩივარი უარყო' };
 const list = document.getElementById('orders');
 let shown = '';
@@ -61,10 +63,23 @@ function problemForm(order, kind) {
   return form;
 }
 
+function track(stage) {
+  const now = STAGES.findIndex(([key]) => key === stage);
+  const ol = el('ol', 'track');
+  ol.setAttribute('aria-label', 'მიწოდების ეტაპები');
+  STAGES.forEach(([, label], i) => {
+    const li = el('li', i <= now ? 'done' : '', label);
+    if (i === now) li.setAttribute('aria-current', 'step');
+    ol.append(li);
+  });
+  return ol;
+}
+
 function row(order) {
   const li = el('li', 'order');
   const name = order.quantity > 1 ? `${order.name} × ${order.quantity}` : order.name;
   li.append(el('b', '', name), el('span', 'order-status', order.dispute === 'open' || order.dispute === 'declined' ? CASE[order.dispute] : STATUS[order.status]));
+  if (order.status === 'paid' && order.stage) li.append(track(order.stage));
   if (order.status !== 'paid' || order.dispute) return li;
   const actions = el('div', 'order-actions');
   for (const [kind, label] of [['not_delivered', 'არ მომიტანეს'], ['damaged', 'დაზიანებული მოვიდა']]) {
