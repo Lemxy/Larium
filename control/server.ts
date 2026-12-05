@@ -3,6 +3,7 @@ import { timingSafeEqual } from 'node:crypto';
 import { createServer, type IncomingMessage } from 'node:http';
 import { fileURLToPath } from 'node:url';
 import { ApiError, createControl, type Deps } from './control.ts';
+import { asPublicJwk, type PublicJwk } from './jws.ts';
 
 export type Tokens = { owner: string; agent: string; shop: string; internal: string };
 
@@ -20,12 +21,22 @@ async function call(url: string, token?: string, body?: unknown): Promise<any> {
 }
 
 export function httpDeps(shopsUrl: string, paymentUrl: string, internalToken: string): Deps {
+  let paymentKey: PublicJwk | null = null; // ключ payment не меняется, читаем один раз
   return {
     getProduct: (shopId, productId) => call(`${shopsUrl}/products/${shopId}/${productId}`),
     createOrder: ({ purchaseId, shopId, productId, quantity }) =>
       call(`${shopsUrl}/orders`, undefined, { purchaseId, shopId, productId, quantity }),
-    pay: async (payment) => (await call(`${paymentUrl}/payments`, internalToken, payment)).status,
-    refund: async (id) => (await call(`${paymentUrl}/payments/${id}/refund`, internalToken, {})).status,
+    pay: async (payment) => {
+      const { status, receipt } = await call(`${paymentUrl}/payments`, internalToken, payment);
+      return { status, receipt };
+    },
+    refund: async (id) => {
+      const { status, receipt } = await call(`${paymentUrl}/payments/${id}/refund`, internalToken, {});
+      return { status, receipt };
+    },
+    paymentKey: async () => (paymentKey ??= asPublicJwk((await call(`${paymentUrl}/jwks`, internalToken))?.keys?.[0])),
+    // Ключ магазинов не кешируем: мок-магазин создаёт новый при каждом запуске.
+    shopKey: async () => asPublicJwk((await call(`${shopsUrl}/jwks`))?.keys?.[0]),
   };
 }
 
@@ -79,7 +90,7 @@ export function createApp(control: ReturnType<typeof createControl>, tokens: Tok
       if (route === 'POST /callbacks/payment') { allow('internal'); return void send(200, await control.paymentCallback(await readJson(req))); }
       if (a === 'purchases' && b) {
         if (req.method === 'GET' && !c) { allow('owner', 'agent'); return void send(200, control.get(b)); }
-        if (req.method === 'POST' && c === 'confirm') { allow('owner'); return void send(200, await control.confirm(b)); }
+        if (req.method === 'POST' && c === 'confirm') { allow('owner'); return void send(200, await control.confirm(b, await readJson(req))); }
         if (req.method === 'POST' && c === 'reject') { allow('owner'); return void send(200, control.reject(b)); }
       }
       throw new ApiError(404, 'not_found', 'Нет такого адреса');

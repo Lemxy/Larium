@@ -1,12 +1,40 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { closedPaymentMandate, confirmation, hash, openPaymentMandate } from './ap2.ts';
 import { createControl, type Deps, type PayStatus, type Product } from './control.ts';
+import { newSigningKey, publicJwk, signJws } from './jws.ts';
 import { createApp } from './server.ts';
+
+// Ключи: ребёнка (в жизни в браузере), payment, магазина и агента.
+const owner = newSigningKey();
+const bank = newSigningKey();
+const shopKey = newSigningKey();
+const agent = newSigningKey();
+let iat = Math.floor(Date.now() / 1000) - 10_000;
+type Limits = { budget: number; perPurchaseLimit: number; categories: string[]; validUntil: string };
+const signed = (l: Limits, key = owner) => ({ mandate: signJws(openPaymentMandate(l, publicJwk(agent), ++iat), key), key: publicJwk(key) });
+// Магазин подписывает корзину, агент над ней закрытый мандат (как в agent/mcp.ts).
+function checkoutFor(shopId: string, productId: string, quantity: number, price: number, key = shopKey) {
+  const t = Math.floor(Date.now() / 1000);
+  const checkout = { merchant: { id: shopId, name: shopId }, items: [{ productId, quantity, price }], total: { amount: price * quantity, currency: 'GEL' }, iat: t, exp: t + 3600 };
+  return { jwt: signJws(checkout, key), checkout };
+}
+const sign = (shopId: string, productId: string, quantity: number, price: number, o: { shop?: any; agent?: any; amount?: number } = {}) => {
+  const { jwt, checkout } = checkoutFor(shopId, productId, quantity, price, o.shop);
+  const closed = closedPaymentMandate(jwt, checkout);
+  if (o.amount) closed.payment_amount.amount = o.amount;
+  return { checkout_jwt: jwt, payment_mandate: signJws(closed, o.agent ?? agent) };
+};
+const approve = (p: { purchaseId: string; total: number }, key = owner) => ({ confirmation: signJws(confirmation(p), key) });
+const receipt = (purchaseId: string, reference: string, amount: number, status: PayStatus, key = bank, operation = 'payment') => signJws({
+  iss: 'larium-payment', operation, payment_id: purchaseId, reference, amount: { amount, currency: 'GEL' },
+  status: status === 'success' ? 'Success' : 'Error',
+}, key);
 
 const product = (over: Partial<Product> = {}): Product =>
   ({ name: 'წიწიბურა', description: '1 კგ', category: 'grocery', price: 650, inStock: true, ...over });
 
-function setup(opts: { payResult?: PayStatus; orderFails?: boolean } = {}) {
+function setup(opts: { payResult?: PayStatus; orderFails?: boolean; refundPending?: boolean } = {}) {
   const products: Record<string, Product> = {
     cheap: product(),
     big: product({ price: 20000 }),
@@ -17,14 +45,25 @@ function setup(opts: { payResult?: PayStatus; orderFails?: boolean } = {}) {
   const deps: Deps = {
     getProduct: async (_shop, id) => products[id] ?? null,
     createOrder: async () => { calls.order++; if (opts.orderFails) throw new Error('down'); return { orderId: 'o1' }; },
-    pay: async () => { calls.pay++; return opts.payResult ?? 'success'; },
-    refund: async () => { calls.refund++; return 'success'; },
+    pay: async ({ purchaseId, amount, reference }) => {
+      calls.pay++;
+      const status = opts.payResult ?? 'success';
+      return { status, receipt: status === 'pending' ? null : receipt(purchaseId, reference, amount, status) };
+    },
+    refund: async (id) => {
+      calls.refund++;
+      if (opts.refundPending) return { status: 'pending' };
+      const p = control.get(id);
+      return { status: 'success', receipt: receipt(id, hash(p.paymentMandate), p.total, 'success', bank, 'refund') };
+    },
+    paymentKey: async () => publicJwk(bank),
+    shopKey: async () => publicJwk(shopKey),
   };
   const control = createControl(':memory:', deps);
-  control.setMandate({ budget: 30000, perPurchaseLimit: 15000, categories: ['grocery'], validUntil: '2099-01-01' });
+  control.setMandate(signed({ budget: 30000, perPurchaseLimit: 15000, categories: ['grocery'], validUntil: '2099-01-01' }));
   let n = 0;
-  const buy = (productId: string, quantity = 1, requestId = `r${++n}`) =>
-    control.purchase({ requestId, shopId: 'shop1', productId, quantity });
+  const buy = (productId: string, quantity = 1, requestId = `r${++n}`, o = {}) =>
+    control.purchase({ requestId, shopId: 'shop1', productId, quantity, ...sign('shop1', productId, quantity, products[productId].price, o) });
   return { control, products, calls, buy };
 }
 
@@ -57,7 +96,7 @@ test('дороже лимита ждёт человека, подтвержде�
   const p = await buy('big');
   assert.equal(p.status, 'needs_confirmation');
   assert.equal(calls.pay, 0);
-  const results = await Promise.allSettled([control.confirm(p.purchaseId), control.confirm(p.purchaseId)]);
+  const results = await Promise.allSettled([control.confirm(p.purchaseId, approve(p)), control.confirm(p.purchaseId, approve(p))]);
   assert.equal(results.filter((r) => r.status === 'fulfilled').length, 1);
   assert.equal(calls.pay, 1);
 });
@@ -66,7 +105,7 @@ test('если цена изменилась после запроса, подт
   const { control, products, calls, buy } = setup();
   const p = await buy('big');
   products.big.price = 25000;
-  assert.equal((await control.confirm(p.purchaseId)).reasonCode, 'product_changed');
+  assert.equal((await control.confirm(p.purchaseId, approve(p))).reasonCode, 'product_changed');
   assert.equal(calls.pay, 0);
 });
 
@@ -74,18 +113,18 @@ test('рецептурное, инъекция и истёкший мандат 
   const { control, calls, buy } = setup();
   assert.equal((await buy('rx')).reasonCode, 'category_not_allowed');
   assert.equal((await buy('evil')).reasonCode, 'suspicious_description');
-  control.setMandate({ budget: 30000, perPurchaseLimit: 15000, categories: ['grocery'], validUntil: '2000-01-01' });
+  control.setMandate(signed({ budget: 30000, perPurchaseLimit: 15000, categories: ['grocery'], validUntil: '2000-01-01' }));
   assert.equal((await buy('cheap')).reasonCode, 'mandate_expired');
   assert.equal(calls.pay, 0);
   assert.ok(control.events(0).some((e: any) => e.type === 'payment_blocked'));
-  assert.throws(() => control.setMandate({ budget: 1, perPurchaseLimit: 1, categories: ['pharmacy_rx'], validUntil: '2099-01-01' }));
+  assert.throws(() => control.setMandate(signed({ budget: 1, perPurchaseLimit: 1, categories: ['pharmacy_rx'], validUntil: '2099-01-01' })));
 });
 
 test('новый мандат начинает бюджет с нуля', async () => {
   const { control, buy } = setup();
   await buy('cheap');
   assert.equal(control.mandate().spent, 650);
-  const next = control.setMandate({ budget: 700, perPurchaseLimit: 700, categories: ['grocery'], validUntil: '2099-01-01' });
+  const next = control.setMandate(signed({ budget: 700, perPurchaseLimit: 700, categories: ['grocery'], validUntil: '2099-01-01' }));
   assert.equal(next.spent, 0);
   assert.equal((await buy('cheap')).status, 'paid');
 });
@@ -100,7 +139,8 @@ test('AP2: открытый мандат, закрытый мандат и кв�
   assert.equal(p.paymentMandate.vct, 'mandate.payment.1');
   assert.deepEqual(p.paymentMandate.payment_amount, { amount: 650, currency: 'GEL' });
   assert.equal(p.paymentReceipt!.status, 'Success');
-  assert.equal((await buy('big')).paymentMandate, null); // без подтверждения закрытого мандата нет
+  assert.equal(p.paymentMandate.transaction_id.length, 43); // sha256(checkout_jwt) в base64url
+  assert.equal(p.checkout.merchant.id, 'shop1');
 });
 
 test('доставка позже срока: не покупаем', async () => {
@@ -122,7 +162,12 @@ test('неизвестный исход остаётся paying, пока не �
   const { control, buy } = setup({ payResult: 'pending' });
   const p = await buy('cheap');
   assert.equal(p.status, 'paying');
-  const done = await control.paymentCallback({ purchaseId: p.purchaseId, operation: 'payment', status: 'success' });
+  const forged = receipt(p.purchaseId, hash(p.paymentMandate), 650, 'success', newSigningKey());
+  await control.paymentCallback({ purchaseId: p.purchaseId, operation: 'payment', status: 'success', receipt: forged });
+  assert.equal(control.get(p.purchaseId).status, 'paying'); // поддельная квитанция не меняет статус
+  assert.ok(control.events(0).some((e: any) => e.type === 'receipt_invalid'));
+  const real = receipt(p.purchaseId, hash(p.paymentMandate), 650, 'success');
+  const done = await control.paymentCallback({ purchaseId: p.purchaseId, operation: 'payment', status: 'success', receipt: real });
   assert.equal(done.status, 'paid');
 });
 
@@ -156,5 +201,63 @@ test('HTTP: агент не может менять мандат и подтве
   assert.equal((await req('POST', `/purchases/${p.purchaseId}/confirm`, 'a')).status, 401);
   assert.equal((await req('GET', '/events', '')).status, 401);
   assert.equal((await req('POST', '/purchases', 'a', 'не json')).status, 400);
-  assert.equal((await req('POST', `/purchases/${p.purchaseId}/confirm`, 'o')).status, 200);
+  assert.equal((await req('POST', `/purchases/${p.purchaseId}/confirm`, 'o')).status, 403); // без подписи ребёнка
+  assert.equal((await req('POST', `/purchases/${p.purchaseId}/confirm`, 'o', JSON.stringify(approve(p)))).status, 200);
+});
+
+test('мандат: чужой ключ, повтор старого и лишние условия не проходят', async () => {
+  const { control } = setup();
+  const limits = { budget: 90000, perPurchaseLimit: 90000, categories: ['grocery'], validUntil: '2099-01-01' };
+  assert.throws(() => control.setMandate(signed(limits, newSigningKey())), { code: 'bad_signature' });
+  const old = signed(limits);
+  control.setMandate(signed({ ...limits, budget: 100 }));
+  assert.throws(() => control.setMandate(old), { code: 'stale_mandate' });
+  const extra = { ...openPaymentMandate(limits, ++iat) };
+  extra.constraints = [...extra.constraints, { type: 'payment.allowed_payees', allowed: ['x'] }] as any;
+  assert.throws(() => control.setMandate({ mandate: signJws(extra, owner) }), { code: 'bad_mandate' });
+  assert.equal(control.mandate()!.budget, 100);
+  assert.deepEqual(control.mandate()!.ownerKey, publicJwk(owner));
+});
+
+test('подтверждение: чужой ключ или другая сумма не платят', async () => {
+  const { control, calls, buy } = setup();
+  const p = await buy('big');
+  await assert.rejects(control.confirm(p.purchaseId, approve(p, newSigningKey())), { code: 'bad_signature' });
+  await assert.rejects(control.confirm(p.purchaseId, approve({ ...p, total: 1 })), { code: 'bad_signature' });
+  assert.equal(calls.pay, 0);
+  const paid = await control.confirm(p.purchaseId, approve(p));
+  assert.equal(paid.status, 'paid');
+  assert.ok(paid.confirmation);
+  assert.equal(paid.paymentReceipt!.status, 'Success');
+});
+
+test('цепочка AP2: подпись магазина, агент из cnf и сумма в закрытом мандате', async () => {
+  const { control, calls, buy } = setup();
+  assert.equal((await buy('cheap', 1, undefined, { shop: newSigningKey() })).reasonCode, 'bad_checkout');
+  assert.equal((await buy('cheap', 1, undefined, { agent: newSigningKey() })).reasonCode, 'bad_payment_mandate');
+  assert.equal((await buy('cheap', 1, undefined, { amount: 1 })).reasonCode, 'bad_payment_mandate');
+  const noSig = await control.purchase({ requestId: 'n1', shopId: 'shop1', productId: 'cheap', quantity: 1, checkout_jwt: 'x.y' });
+  assert.equal(noSig.reasonCode, 'bad_checkout');
+  assert.equal(calls.pay, 0);
+  assert.ok(control.events(0).filter((e: any) => e.type === 'payment_blocked').length >= 4);
+});
+
+test('возврат засчитывается только с подписанной квитанцией возврата', async () => {
+  const { control, buy } = setup();
+  const p = await buy('cheap');
+  const body = { purchaseId: p.purchaseId, orderId: 'o1', status: 'out_of_stock' };
+  const done = await control.shopCallback(body);
+  assert.equal(done.status, 'refunded');
+  assert.equal(done.refundReceipt!.operation, 'refund');
+});
+
+test('квитанция платежа не годится как квитанция возврата', async () => {
+  const { control, buy } = setup({ refundPending: true });
+  const p = await buy('cheap');
+  assert.equal((await control.shopCallback({ purchaseId: p.purchaseId, orderId: 'o1', status: 'out_of_stock' })).status, 'refunding');
+  const ref = hash(p.paymentMandate);
+  await control.paymentCallback({ purchaseId: p.purchaseId, operation: 'refund', status: 'success', receipt: receipt(p.purchaseId, ref, 650, 'success') });
+  assert.equal(control.get(p.purchaseId).status, 'refunding');
+  await control.paymentCallback({ purchaseId: p.purchaseId, operation: 'refund', status: 'success', receipt: receipt(p.purchaseId, ref, 650, 'success', bank, 'refund') });
+  assert.equal(control.get(p.purchaseId).status, 'refunded');
 });
