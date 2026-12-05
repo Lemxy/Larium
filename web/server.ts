@@ -27,11 +27,11 @@ class HttpError extends Error {
   }
 }
 
-async function readBody(req: IncomingMessage): Promise<string> {
+async function readBody(req: IncomingMessage, limit = 10_000): Promise<string> {
   let text = '';
   for await (const chunk of req.setEncoding('utf8')) {
     text += chunk;
-    if (text.length > 10_000) throw new HttpError(413, 'too_large');
+    if (text.length > limit) throw new HttpError(413, 'too_large');
   }
   return text;
 }
@@ -68,7 +68,7 @@ export function createWeb({ agentUrl, controlUrl, shopsUrl, ownerToken, childPas
       const file = PAGES[path] ?? (path.startsWith('/assets/') ? path.slice('/assets/'.length) : '');
       if (req.method === 'GET' && FILES.has(file)) {
         return void send(200, FILES.get(file)!, TYPES[extname(file)] ?? 'application/octet-stream', {
-          'content-security-policy': "default-src 'self'; style-src 'self' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; frame-ancestors 'none'",
+          'content-security-policy': "default-src 'self'; img-src 'self' data:; style-src 'self' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; frame-ancestors 'none'",
         });
       }
       if (!path.startsWith('/api/')) throw new HttpError(404, 'not_found');
@@ -86,6 +86,24 @@ export function createWeb({ agentUrl, controlUrl, shopsUrl, ownerToken, childPas
         const m = await r.json();
         if (!m) return void json(200, { mandate: false });
         return void json(200, { mandate: true, budget: m.budget, perPurchaseLimit: m.perPurchaseLimit, remaining: Math.max(0, m.budget - m.spent), categories: m.categories, validUntil: m.validUntil });
+      }
+
+      // Заказы мамы без входа: только название, количество и статус, без сумм, подписей и журнала.
+      if (req.method === 'GET' && path === '/api/orders') {
+        const r = await fetch(`${controlUrl}/purchases`, { headers: { authorization: `Bearer ${ownerToken}` }, signal: AbortSignal.timeout(10_000), redirect: 'error' });
+        if (!r.ok) throw new Error(`control ${r.status}`);
+        const orders = ((await r.json()).purchases ?? []).filter((p: any) => ['paid', 'refunding', 'refunded'].includes(p.status))
+          .slice(-6).reverse().map((p: any) => ({ purchaseId: p.purchaseId, name: p.product.name, quantity: p.quantity, status: p.status, dispute: p.dispute?.status ?? null }));
+        return void json(200, { orders });
+      }
+      // Жалоба открывается без входа, но денег не двигает: возврат одобряет ребёнок.
+      const problem = path.match(/^\/api\/orders\/([A-Za-z0-9_-]{1,64})\/problem$/);
+      if (req.method === 'POST' && problem) {
+        const r = await fetch(`${controlUrl}/purchases/${problem[1]}/dispute`, {
+          method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${ownerToken}` },
+          body: await readBody(req, 300_000), signal: AbortSignal.timeout(10_000), redirect: 'error',
+        });
+        return void json(r.status, r.ok ? { ok: true } : await r.json()); // саму покупку без входа не отдаём
       }
 
       if (req.method === 'POST' && path === '/api/login') {
@@ -107,8 +125,10 @@ export function createWeb({ agentUrl, controlUrl, shopsUrl, ownerToken, childPas
       if (req.method === 'GET' && ['/api/mandate', '/api/purchases', '/api/events'].includes(path)) {
         return void await forward(`${controlUrl}${path.slice(4)}${url.search}`, 'GET', undefined, ownerToken);
       }
+      const dossier = path.match(/^\/api\/purchases\/([A-Za-z0-9_-]{1,64})\/dossier$/);
+      if (req.method === 'GET' && dossier) return void await forward(`${controlUrl}/purchases/${dossier[1]}/dossier`, 'GET', undefined, ownerToken);
       if (req.method === 'PUT' && path === '/api/mandate') return void await forward(`${controlUrl}/mandate`, 'PUT', await readBody(req), ownerToken);
-      const decide = path.match(/^\/api\/purchases\/([^/]+)\/(confirm|reject)$/);
+      const decide = path.match(/^\/api\/purchases\/([^/]+)\/(confirm|reject|refund|dispute-decline)$/);
       if (req.method === 'POST' && decide && ID.test(decide[1])) {
         return void await forward(`${controlUrl}/purchases/${decide[1]}/${decide[2]}`, 'POST', await readBody(req), ownerToken);
       }

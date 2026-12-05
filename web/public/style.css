@@ -129,6 +129,15 @@ section h2 { font-size: clamp(1.5rem, 2.4vw, 2rem); }
 .shops span { font-size: .88rem; }
 .catalog > section + section { margin-top: 44px; }
 
+.orders { list-style: none; margin: 14px 0 0; padding: 0; display: grid; gap: 10px; }
+.order { display: grid; grid-template-columns: 1fr auto; gap: 6px 14px; align-items: center; background: var(--paper); border: 2px solid var(--ink); padding: 12px 14px; }
+.order-status { font-weight: 800; font-size: .9rem; }
+.order-actions { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 8px; }
+.order-actions button { background: #fff; color: var(--ink); font-size: .9rem; }
+.order-actions button:hover { background: var(--ink); color: var(--paper); border-color: var(--ink); }
+.problem { grid-column: 1 / -1; display: grid; gap: 8px; justify-items: start; }
+.problem label { display: grid; gap: 4px; width: 100%; font-weight: 600; font-size: .9rem; }
+
 /* ---------- Корзина и чат ---------- */
 /* корзина сверху, чат по высоте содержимого: переписка прокручивается внутри, поле ввода на виду */
 .side { position: sticky; top: 16px; display: flex; flex-direction: column; gap: 18px; max-height: calc(100vh - 32px); overflow-y: auto; }
@@ -216,6 +225,11 @@ section h2 { font-size: clamp(1.5rem, 2.4vw, 2rem); }
 .check-pass b { font-weight: 400; color: var(--muted); }
 .check-hold b { color: var(--blue); }
 .check-block { color: var(--stamp); }
+.cases-title { margin-top: 28px; }
+.dossier { margin: 6px 0 12px; }
+.dossier summary { cursor: pointer; font-weight: 600; }
+.dossier img { display: block; max-width: 100%; max-height: 360px; border: 2px solid var(--ink); }
+.dossier ul { font-size: .85rem; padding-left: 18px; }
 .stamp-head { margin: 0; font-size: 1.2rem; font-weight: 800; }
 .stamp-sum { font: 400 1.8rem var(--price); }
 .stamp-why { margin: 4px 0 12px; }

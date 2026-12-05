@@ -1,7 +1,7 @@
 // Контроль: обычный код без LLM. Решает, можно ли платить, и пишет audit log.
 import { randomUUID } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
-import { checkConfirmation, checkPurchase, checkReceipt, decoded, hash, parseOpenMandate, readMandate } from './ap2.ts';
+import { checkConfirmation, checkPurchase, checkReceipt, checkRefundApproval, decoded, hash, parseOpenMandate, readMandate } from './ap2.ts';
 import { firewall } from './firewall.ts';
 import { asPublicJwk, verifyJws, type PublicJwk } from './jws.ts';
 
@@ -28,6 +28,9 @@ export class ApiError extends Error {
 
 const CATEGORIES = ['grocery', 'pharmacy_otc', 'household', 'other']; // pharmacy_rx в мандат не входит никогда
 const ID = /^[A-Za-z0-9_-]{1,64}$/;
+const DISPUTES = ['not_delivered', 'damaged'];
+const PHOTO = /^data:image\/jpeg;base64,[A-Za-z0-9+/]+={0,2}$/;
+const MAX_PHOTO = 250_000; // знаков base64; страница уменьшает снимок перед отправкой
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
 const isMoney = (n: unknown): n is number => Number.isSafeInteger(n) && (n as number) > 0;
 const today = () => new Date(Date.now() + 4 * 3600_000).toISOString().slice(0, 10); // дата в Тбилиси
@@ -44,6 +47,9 @@ export function createControl(dbPath: string, deps: Deps) {
     CREATE TABLE IF NOT EXISTS events (
       id INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT NOT NULL, type TEXT NOT NULL, purchaseId TEXT, message TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS owner_key (id INTEGER PRIMARY KEY CHECK (id = 1), jwk TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS disputes (
+      purchaseId TEXT PRIMARY KEY, kind TEXT NOT NULL, note TEXT NOT NULL, photo TEXT, status TEXT NOT NULL,
+      createdAt TEXT NOT NULL, approval TEXT);
   `);
   // shortcut: миграций нет; колонки подписей добавляем к старой базе так, ошибка значит «уже есть».
   for (const column of ['receipt TEXT', 'confirmation TEXT', 'checkout TEXT', 'paymentMandateJws TEXT', 'refundReceipt TEXT', 'checks TEXT']) {
@@ -55,7 +61,11 @@ export function createControl(dbPath: string, deps: Deps) {
       .run(new Date().toISOString(), type, purchaseId, message);
 
   const row = (purchaseId: string): any => db.prepare('SELECT * FROM purchases WHERE purchaseId = ?').get(purchaseId);
+  const disputeRow = (purchaseId: string): any => db.prepare('SELECT * FROM disputes WHERE purchaseId = ?').get(purchaseId);
+  // В списке покупок фото не отдаём: он большой и опрашивается каждые пару секунд, фото только в досье.
+  const summary = (d: any) => d ? { kind: d.kind, note: d.note, status: d.status, createdAt: d.createdAt, hasPhoto: !!d.photo } : null;
   const view = (r: any) => ({
+    dispute: summary(disputeRow(r.purchaseId)),
     purchaseId: r.purchaseId, status: r.status, total: r.total, reasonCode: r.reasonCode, shopId: r.shopId,
     productId: r.productId, quantity: r.quantity, reason: r.reason, deliverBy: r.deliverBy, product: JSON.parse(r.product),
     checkout: decoded(r.checkout),
@@ -134,8 +144,8 @@ export function createControl(dbPath: string, deps: Deps) {
   const forbidden = (product: Product, quantity: number, deliverBy: string | null) =>
     firewall({ product, mandate: mandate(), quantity, deliverBy, today: today() }).find((c) => c.verdict === 'block')?.code ?? null;
 
-  async function startRefund(purchaseId: string, message: string) {
-    setStatus(purchaseId, 'refunding', message, 'out_of_stock');
+  async function startRefund(purchaseId: string, message: string, reasonCode = 'out_of_stock') {
+    setStatus(purchaseId, 'refunding', message, reasonCode);
     let result: { status: PayStatus; receipt?: string | null } = { status: 'pending' };
     try { result = await deps.refund(purchaseId); } catch (e) { log('refund_error', purchaseId, String(e)); }
     await settleRefund(purchaseId, result.status, result.receipt);
@@ -149,7 +159,7 @@ export function createControl(dbPath: string, deps: Deps) {
     if (r.status !== 'refunding') return;
     if (!checkReceipt(receipt, key, r, result, 'refund')) return void log('receipt_invalid', purchaseId, 'Квитанция возврата не прошла проверку подписи');
     db.prepare('UPDATE purchases SET refundReceipt = ? WHERE purchaseId = ?').run(receipt, purchaseId);
-    if (result === 'success') setStatus(purchaseId, 'refunded', 'Деньги вернулись', 'out_of_stock');
+    if (result === 'success') setStatus(purchaseId, 'refunded', 'Деньги вернулись', r.reasonCode);
     if (result === 'failed') log('refund_failed', purchaseId, 'Банк отклонил возврат, нужна ручная проверка');
   }
 
@@ -278,6 +288,55 @@ export function createControl(dbPath: string, deps: Deps) {
     return get(purchaseId);
   }
 
+  // Проблема после доставки. Заявить может мама, деньги возвращаются только после подписи ребёнка.
+  function openDispute(purchaseId: string, body: any) {
+    const p = get(purchaseId);
+    const { kind, note = '', photo = null } = body ?? {};
+    if (!DISPUTES.includes(kind) || typeof note !== 'string' || note.length > 300
+      || (photo !== null && !(typeof photo === 'string' && photo.length <= MAX_PHOTO && PHOTO.test(photo)))) {
+      throw new ApiError(400, 'bad_request', 'Нужны kind (not_delivered|damaged), note до 300 знаков, photo в JPEG');
+    }
+    if (p.status !== 'paid') throw new ApiError(409, 'bad_state', 'Жалоба только на оплаченную покупку');
+    if (p.dispute) throw new ApiError(409, 'dispute_exists', 'Жалоба на эту покупку уже есть');
+    db.prepare("INSERT INTO disputes (purchaseId, kind, note, photo, status, createdAt) VALUES (?, ?, ?, ?, 'open', ?)")
+      .run(purchaseId, kind, note, photo, new Date().toISOString());
+    log('dispute_opened', purchaseId, `${kind}: ${note}`);
+    return get(purchaseId);
+  }
+
+  // Досье для человека: заказ, подписи и квитанции, жалоба с фото, все записи журнала по покупке.
+  function dossier(purchaseId: string) {
+    const purchase = get(purchaseId);
+    const d = disputeRow(purchaseId);
+    return {
+      purchase, dispute: d ? { ...summary(d), photo: d.photo, approval: d.approval } : null,
+      events: db.prepare('SELECT * FROM events WHERE purchaseId = ? ORDER BY id').all(purchaseId),
+    };
+  }
+
+  const openCase = (purchaseId: string) => {
+    const p = get(purchaseId);
+    if (p.dispute?.status !== 'open' || p.status !== 'paid') throw new ApiError(409, 'not_waiting', 'Нет открытой жалобы');
+    return p;
+  };
+
+  async function refundDispute(purchaseId: string, body: any) {
+    const p = openCase(purchaseId);
+    if (!checkRefundApproval(body?.approval, ownerKey(), p)) {
+      throw new ApiError(403, 'bad_signature', 'Возврат не подписан ключом ребёнка');
+    }
+    db.prepare("UPDATE disputes SET status = 'approved', approval = ? WHERE purchaseId = ?").run(body.approval, purchaseId);
+    await startRefund(purchaseId, 'Ребёнок одобрил возврат по жалобе', 'dispute');
+    return get(purchaseId);
+  }
+
+  function declineDispute(purchaseId: string) {
+    openCase(purchaseId);
+    db.prepare("UPDATE disputes SET status = 'declined' WHERE purchaseId = ?").run(purchaseId);
+    log('dispute_declined', purchaseId, 'Ребёнок отклонил жалобу');
+    return get(purchaseId);
+  }
+
   async function paymentCallback(body: any) {
     const { purchaseId, operation, status, receipt } = body ?? {};
     if (!['payment', 'refund'].includes(operation) || !['success', 'failed', 'pending'].includes(status)) {
@@ -304,6 +363,7 @@ export function createControl(dbPath: string, deps: Deps) {
 
   return {
     mandate, setMandate, purchase, confirm, reject, get, paymentCallback, shopCallback,
+    openDispute, dossier, refundDispute, declineDispute,
     list: () => (db.prepare('SELECT * FROM purchases ORDER BY rowid').all() as any[]).map(view),
     events: (after: number) => db.prepare('SELECT * FROM events WHERE id > ? ORDER BY id').all(after),
     close: () => db.close(),

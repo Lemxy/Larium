@@ -90,6 +90,16 @@ export function checkConfirmation(jws: unknown, key: PublicJwk | null, p: { purc
     && c.amount?.currency === CURRENCY && Number.isSafeInteger(c.iat) && Math.abs(now() - c.iat) <= 600; // старое не принимаем
 }
 
+// Возврат по жалобе тоже одобряет ребёнок. Отдельный vct: подтверждение оплаты нельзя выдать за возврат.
+export const refundApproval = (p: { purchaseId: string; total: number }, iat = now()) =>
+  ({ ...confirmation(p, iat), vct: 'ge.larium.refund.1' });
+
+export function checkRefundApproval(jws: unknown, key: PublicJwk | null, p: { purchaseId: string; total: number }) {
+  const c = verifyJws(jws, key);
+  return !!c && c.vct === 'ge.larium.refund.1' && c.purchase_id === p.purchaseId && c.amount?.amount === p.total
+    && c.amount?.currency === CURRENCY && Number.isSafeInteger(c.iat) && Math.abs(now() - c.iat) <= 600;
+}
+
 // Для показа: в покупке может лежать и отклонённая, испорченная подпись, она не должна ломать список.
 export function decoded(jws: string | null) {
   try { return jws ? { ...decodeJws(jws), jws } : null; } catch { return null; }

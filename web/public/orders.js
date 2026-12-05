@@ -1,0 +1,98 @@
+// Заказы мамы и жалоба на проблему. Деньги отсюда не двигаются: возврат одобряет ребёнок в своей панели.
+// Текст вставляется только через textContent.
+const el = (tag, cls, text) => {
+  const n = document.createElement(tag);
+  if (cls) n.className = cls;
+  if (text !== undefined) n.textContent = text;
+  return n;
+};
+const STATUS = { paid: 'გადახდილია', refunding: 'თანხა ბრუნდება', refunded: 'თანხა დაბრუნდა' };
+const CASE = { open: 'საჩივარი შვილთანაა', approved: 'საჩივარი დადასტურდა', declined: 'შვილმა საჩივარი უარყო' };
+const list = document.getElementById('orders');
+let shown = '';
+
+// Фото уменьшаем в браузере до 800 пикселей: так оно проходит по размеру и не несёт лишних данных снимка.
+async function shrink(file) {
+  const image = await createImageBitmap(file);
+  const scale = Math.min(1, 800 / Math.max(image.width, image.height));
+  const canvas = el('canvas');
+  canvas.width = Math.round(image.width * scale);
+  canvas.height = Math.round(image.height * scale);
+  canvas.getContext('2d').drawImage(image, 0, 0, canvas.width, canvas.height);
+  for (const quality of [0.7, 0.5, 0.3]) {
+    const url = canvas.toDataURL('image/jpeg', quality);
+    if (url.length <= 250_000) return url;
+  }
+  throw new Error('too_large');
+}
+
+function problemForm(order, kind) {
+  const form = el('form', 'problem');
+  const note = el('input');
+  note.maxLength = 300;
+  const noteLabel = el('label', '', 'რა მოხდა?');
+  noteLabel.append(note);
+  const photo = el('input');
+  photo.type = 'file';
+  photo.accept = 'image/*';
+  const photoLabel = el('label', '', 'ფოტო');
+  photoLabel.append(photo);
+  const send = el('button', 'btn-blue', 'შვილს გაუგზავნე');
+  const message = el('p', 'error');
+  message.setAttribute('role', 'alert');
+  form.append(noteLabel, ...(kind === 'damaged' ? [photoLabel] : []), send, message);
+  form.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    send.disabled = true;
+    try {
+      const body = { kind, note: note.value.trim(), photo: photo.files[0] ? await shrink(photo.files[0]) : null };
+      const res = await fetch(`/api/orders/${order.purchaseId}/problem`, {
+        method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
+      });
+      if (!res.ok) throw new Error(String(res.status));
+      form.remove();
+      shown = '';
+      load();
+    } catch {
+      message.textContent = 'ვერ გაიგზავნა. სცადეთ ხელახლა.';
+      send.disabled = false;
+    }
+  });
+  return form;
+}
+
+function row(order) {
+  const li = el('li', 'order');
+  const name = order.quantity > 1 ? `${order.name} × ${order.quantity}` : order.name;
+  li.append(el('b', '', name), el('span', 'order-status', order.dispute === 'open' || order.dispute === 'declined' ? CASE[order.dispute] : STATUS[order.status]));
+  if (order.status !== 'paid' || order.dispute) return li;
+  const actions = el('div', 'order-actions');
+  for (const [kind, label] of [['not_delivered', 'არ მომიტანეს'], ['damaged', 'დაზიანებული მოვიდა']]) {
+    const b = el('button', '', label);
+    b.type = 'button';
+    b.addEventListener('click', () => {
+      li.querySelector('.problem')?.remove();
+      li.append(problemForm(order, kind));
+    });
+    actions.append(b);
+  }
+  li.append(actions);
+  return li;
+}
+
+async function load() {
+  try {
+    const res = await fetch('/api/orders');
+    if (!res.ok) return;
+    const { orders } = await res.json();
+    const key = JSON.stringify(orders);
+    // Пока мама заполняет жалобу, список не перерисовываем.
+    if (key === shown || list.querySelector('.problem')) return;
+    shown = key;
+    list.replaceChildren(...orders.map(row));
+    document.getElementById('orders-empty').hidden = orders.length > 0;
+  } catch {}
+}
+
+load();
+setInterval(load, 4000);

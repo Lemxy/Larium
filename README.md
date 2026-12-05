@@ -8,7 +8,8 @@ categories, expiry date. Anything above the limit waits for the child's confirma
 without any LLM checks every payment and writes an audit log.
 
 National AI Hackathon 2026 (GAIA), Agentic Payments and AI E-commerce.
-Tracks: 01 Mandates & Human Control, 02 Agent Security, 04 Georgian Shopping Agent.
+Tracks: 01 Mandates & Human Control, 02 Agent Security, 04 Georgian Shopping Agent,
+05 Post-purchase Refunds & Disputes.
 
 ## The problem
 
@@ -202,6 +203,18 @@ amounts written in digits. The attacks on text, quantity, limit and category are
 attacks are in `control/control.test.ts`. The text rules are a list of known patterns, so new wording can get
 past them; the structural defences (price, category and recipient never come from the model, limits, signatures)
 do not depend on them. Splitting one large purchase into several turns is limited only by the budget.
+
+## After the purchase: refunds and disputes
+
+- **Out of stock** after payment: the shop calls control, the money is refunded automatically and the agent
+  suggests a replacement.
+- **Not delivered or damaged:** the parent reports it from "my orders", with a note and a photo. Control builds a
+  dossier (order, shop's signed checkout, payment receipt, the parent's note and photo, audit log entries) for the
+  child to review. The refund starts only with a signature from the child's device (`ge.larium.refund.1`), or the
+  child declines. A person judges the photo; there is no automatic image inspection, and delivery is not tracked
+  by itself. The parent's chat messages are not part of the dossier.
+- The parent's page has no login, so whoever opens it sees the last orders (names and statuses) and can open a
+  dispute. A dispute moves no money.
 
 ## Trade-offs and known limitations
 

@@ -38,6 +38,10 @@ export function describe(p: Purchase): string {
     refunded: 'პროდუქტი აღარ არის. თანხა დაბრუნდა.',
     rejected: `ვერ ვიყიდე: ${REASONS[p.reasonCode ?? ''] ?? 'უარყოფილია'}.`,
   };
+  if (p.reasonCode === 'dispute') {
+    texts.refunding = 'საჩივარი მიღებულია, თანხა ბრუნდება.';
+    texts.refunded = 'საჩივარი მიღებულია. თანხა დაბრუნდა.';
+  }
   return `${p.product.name}: ${texts[p.status] ?? p.status}`;
 }
 

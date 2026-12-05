@@ -66,6 +66,8 @@ MCP-сервер с инструментами `search_products`, `request_purch
 `/api/mandate`, `/api/purchases`, `/api/purchases/{id}/confirm|reject`, `/api/events`.
 Тоже только после входа: `GET /api/session` (проверка входа) и `GET /api/agent-key` (ключ агента для `cnf`).
 `/api/chat` и `/api/chat/{sessionId}/messages` открыты.
+Открыты для мамы: `GET /api/orders` (последние 6 оплаченных: название, количество, статус) и
+`POST /api/orders/{id}/problem` (жалоба). После входа: `/api/purchases/{id}/dossier|refund|dispute-decline`.
 Тоже открыты для витрины мамы: `GET /api/products?q=` (каталог `shops`) и `GET /api/limits` ->
 `{"mandate": true, "budget", "perPurchaseLimit", "remaining", "categories", "validUntil"}` или `{"mandate": false}`: только лимиты из мандата, без покупок и подписей.
 Сайт ходит в `shops` по `SHOPS_URL`. Запросы кроме GET только с `content-type: application/json`.
@@ -123,7 +125,15 @@ MCP-сервер с инструментами `search_products`, `request_purch
 `POST /purchases/{id}/reject` без подписи. Оба только с `OWNER_TOKEN`.
 У покупки есть `confirmation` (JWS или `null`) и `paymentReceipt` (поля квитанции и `jws`, подписанный payment).
 
-`GET /purchases` список для сайта.
+`GET /purchases` список для сайта. У покупки есть `dispute` (`{kind, note, status, createdAt, hasPhoto}` или `null`).
+
+Жалоба после доставки (всё только с `OWNER_TOKEN`):
+- `POST /purchases/{id}/dispute` `{"kind": "not_delivered" | "damaged", "note", "photo"}`: только на `paid`, одна на покупку.
+  `photo` необязателен: `data:image/jpeg;base64,...` до 250 000 знаков.
+- `GET /purchases/{id}/dossier` -> `{"purchase", "dispute", "events"}`: досье с фото и записями журнала.
+- `POST /purchases/{id}/refund` `{"approval": "<JWS>"}`: подпись ключа ребёнка над
+  `{"vct": "ge.larium.refund.1", "purchase_id", "amount", "iat"}`. Дальше `refunding` и `refunded` с `reasonCode: "dispute"`.
+- `POST /purchases/{id}/dispute-decline`: отклонить жалобу.
 
 `GET /events?after=<id>` audit log и уведомления:
 

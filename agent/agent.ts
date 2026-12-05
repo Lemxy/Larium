@@ -121,7 +121,7 @@ async function watch() {
     if (p.status === w.status || !NOTIFY.includes(p.status)) continue;
     w.status = p.status;
     say(session(w.sessionId), 'agent', describe(p), purchaseId);
-    if (p.status === 'refunded') enqueue(w.sessionId, () => suggest(w.sessionId, p));
+    if (p.status === 'refunded' && p.reasonCode !== 'dispute') enqueue(w.sessionId, () => suggest(w.sessionId, p));
   }
 }
 const loop = async () => {

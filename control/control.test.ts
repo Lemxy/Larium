@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { closedPaymentMandate, confirmation, hash, openPaymentMandate } from './ap2.ts';
+import { closedPaymentMandate, confirmation, hash, openPaymentMandate, refundApproval } from './ap2.ts';
 import { createControl, type Deps, type PayStatus, type Product } from './control.ts';
 import { newSigningKey, publicJwk, signJws } from './jws.ts';
 import { createApp } from './server.ts';
@@ -270,4 +270,35 @@ test('firewall: большое количество ждёт ребёнка, о�
   assert.ok(p.checks.some((c: any) => c.rule === 'quantity' && c.verdict === 'hold'));
   assert.ok(p.checks.some((c: any) => c.rule === 'agent_signature' && c.verdict === 'pass'));
   assert.equal((await control.confirm(p.purchaseId, approve(p))).status, 'paid');
+});
+
+test('спор: возврат только по подписи ребёнка, один раз, подтверждение оплаты не годится', async () => {
+  const { control, calls, buy } = setup();
+  const p = await buy('cheap');
+  assert.throws(() => control.openDispute(p.purchaseId, { kind: 'damaged', photo: 'data:text/html;base64,AAAA' }), { code: 'bad_request' });
+  control.openDispute(p.purchaseId, { kind: 'damaged', note: 'порвана пачка', photo: 'data:image/jpeg;base64,AAAA' });
+  assert.throws(() => control.openDispute(p.purchaseId, { kind: 'not_delivered' }), { code: 'dispute_exists' });
+  assert.equal(calls.refund, 0);
+  await assert.rejects(control.refundDispute(p.purchaseId, { approval: approve(p).confirmation }), { code: 'bad_signature' });
+  const file = control.dossier(p.purchaseId);
+  assert.equal(file.dispute!.photo, 'data:image/jpeg;base64,AAAA');
+  assert.ok(file.events.some((e: any) => e.type === 'dispute_opened'));
+  assert.ok(!('photo' in control.list()[0].dispute!));
+  const approval = signJws(refundApproval(p), owner);
+  const results = await Promise.allSettled([control.refundDispute(p.purchaseId, { approval }), control.refundDispute(p.purchaseId, { approval })]);
+  assert.equal(results.filter((r) => r.status === 'fulfilled').length, 1);
+  assert.equal(calls.refund, 1);
+  assert.deepEqual([control.get(p.purchaseId).status, control.get(p.purchaseId).reasonCode], ['refunded', 'dispute']);
+  assert.equal(control.mandate().spent, 0);
+});
+
+test('спор: ребёнок может отклонить, на неоплаченное жалобы нет', async () => {
+  const { control, calls, buy } = setup();
+  const paid = await buy('cheap');
+  control.openDispute(paid.purchaseId, { kind: 'not_delivered' });
+  assert.equal(control.declineDispute(paid.purchaseId).dispute!.status, 'declined');
+  assert.throws(() => control.declineDispute(paid.purchaseId), { code: 'not_waiting' });
+  const waiting = await buy('big');
+  assert.throws(() => control.openDispute(waiting.purchaseId, { kind: 'damaged' }), { code: 'bad_state' });
+  assert.equal(calls.refund, 0);
 });

@@ -72,6 +72,18 @@ test('витрина мамы без входа: каталог и только 
   } finally { close(); }
 });
 
+test('жалоба мамы открыта без входа, но досье и возврат только ребёнку; заказы без сумм', async () => {
+  const { seen, call, json, close } = await setup();
+  try {
+    const res = await call('/api/orders/p-1/problem', json('POST', { kind: 'damaged' }));
+    assert.deepEqual(await res.json(), { ok: true });
+    assert.equal((await call('/api/purchases/p-1/dossier')).status, 401);
+    assert.equal((await call('/api/purchases/p-1/refund', json('POST', {}))).status, 401);
+    assert.deepEqual(seen.map((s) => [s.method, s.url]), [['POST', '/purchases/p-1/dispute']]);
+    assert.deepEqual(await (await call('/api/orders')).json(), { orders: [] });
+  } finally { close(); }
+});
+
 test('POST без JSON отклоняется (CSRF), файлы только из списка', async () => {
   const { call, close } = await setup();
   try {

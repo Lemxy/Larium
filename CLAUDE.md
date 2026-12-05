@@ -1,7 +1,7 @@
 # Larium
 
 Проект на National AI Hackathon 2026 (GAIA), 5-6 декабря 2026.
-Тема: Agentic Payments and AI E-commerce. Направления: 01 (Mandates & Human Control) + 02 (Agent Security) + 04 (Georgian Shopping Agent).
+Тема: Agentic Payments and AI E-commerce. Направления: 01 (Mandates & Human Control) + 02 (Agent Security) + 04 (Georgian Shopping Agent) + 05 (Post-purchase).
 
 Источник правил: https://www.aiassociation.ge/en/ai-hackathon
 

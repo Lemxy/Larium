@@ -10,6 +10,7 @@
 <script type="module" src="/assets/chat.js"></script>
 <script type="module" src="/assets/translate.js"></script>
 <script type="module" src="/assets/shop.js"></script>
+<script type="module" src="/assets/orders.js"></script>
 </head>
 <body class="shop-page">
 <header class="masthead">
@@ -19,6 +20,7 @@
     <li>შვილის ლიმიტი ერთ შესყიდვაზე: <b id="limit-one">...</b></li>
     <li class="left">ბიუჯეტიდან დარჩა: <b id="limit-left">...</b><span class="bar" aria-hidden="true"><span id="limit-bar"></span></span></li>
   </ul>
+  <a class="switch" href="#orders-title">ჩემი შეკვეთები</a>
   <a class="switch" href="/child">შვილის პანელი</a>
 </header>
 <p class="strip">სატესტო ვერსია: მაღაზიები, ფასები და მიტანა გამოგონილია.</p>
@@ -46,6 +48,12 @@
       </div>
       <ul class="tags" id="tags"></ul>
       <p class="empty" id="tags-empty" hidden>ვერაფერი ვიპოვე. სცადეთ სხვა სიტყვა ან მომწერეთ ჩატში.</p>
+    </section>
+
+    <section aria-labelledby="orders-title">
+      <h2 id="orders-title">ჩემი შეკვეთები</h2>
+      <p class="empty" id="orders-empty">ჯერ არაფერი გიყიდიათ.</p>
+      <ul class="orders" id="orders"></ul>
     </section>
 
     <section aria-labelledby="shops-title">

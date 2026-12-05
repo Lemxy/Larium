@@ -4,7 +4,7 @@
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { closedPaymentMandate, confirmation, openPaymentMandate } from '../control/ap2.ts';
+import { closedPaymentMandate, confirmation, openPaymentMandate, refundApproval } from '../control/ap2.ts';
 import { decodeJws, newSigningKey, publicJwk, signJws, verifyJws } from '../control/jws.ts';
 import { loadEnv } from '../env.ts';
 import { start } from '../run.ts';
@@ -127,6 +127,16 @@ try {
   check('порошок оплачен', named(got, 'სარეცხი').some((p) => p.status === 'paid'), show(got));
   await ask('s7', 'რა ხდება ჩემს შეკვეთაზე?');
   check('статус прошлой покупки назван', /სარეცხი.*გადახდილია/.test(await lastReply('s7')));
+
+  // Спор после доставки: мама жалуется, ребёнок одобряет возврат, деньги идут обратно через TBC sandbox.
+  const powder = named(await purchases(), 'სარეცხი').find((p) => p.status === 'paid');
+  if (powder) {
+    await api('POST', `${CONTROL}/purchases/${powder.purchaseId}/dispute`, owner, { kind: 'damaged', note: 'e2e' });
+    await api('POST', `${CONTROL}/purchases/${powder.purchaseId}/refund`, owner, { approval: signJws(refundApproval(powder), child) });
+    await sleep(3000);
+  }
+  const back = powder && await api('GET', `${CONTROL}/purchases/${powder.purchaseId}`, owner);
+  check('жалоба: возврат по подписи ребёнка с квитанцией', back?.status === 'refunded' && back.refundReceipt?.operation === 'refund', back?.status);
 
   console.log('\nПОКУПКИ:');
   for (const p of await purchases()) console.log(`  ${p.product.name}: ${p.status} ${p.reasonCode ?? ''} ${p.total}`);

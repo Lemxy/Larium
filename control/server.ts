@@ -40,11 +40,11 @@ export function httpDeps(shopsUrl: string, paymentUrl: string, internalToken: st
   };
 }
 
-async function readJson(req: IncomingMessage): Promise<any> {
+async function readJson(req: IncomingMessage, limit = 65_536): Promise<any> {
   let text = '';
   for await (const chunk of req.setEncoding('utf8')) {
     text += chunk;
-    if (text.length > 65_536) throw new ApiError(413, 'too_large', 'Слишком большой запрос');
+    if (text.length > limit) throw new ApiError(413, 'too_large', 'Слишком большой запрос');
   }
   try { return JSON.parse(text || '{}'); } catch { throw new ApiError(400, 'bad_json', 'Тело запроса не JSON'); }
 }
@@ -92,6 +92,10 @@ export function createApp(control: ReturnType<typeof createControl>, tokens: Tok
         if (req.method === 'GET' && !c) { allow('owner', 'agent'); return void send(200, control.get(b)); }
         if (req.method === 'POST' && c === 'confirm') { allow('owner'); return void send(200, await control.confirm(b, await readJson(req))); }
         if (req.method === 'POST' && c === 'reject') { allow('owner'); return void send(200, control.reject(b)); }
+        if (req.method === 'POST' && c === 'dispute') { allow('owner'); return void send(200, control.openDispute(b, await readJson(req, 300_000))); }
+        if (req.method === 'GET' && c === 'dossier') { allow('owner'); return void send(200, control.dossier(b)); }
+        if (req.method === 'POST' && c === 'refund') { allow('owner'); return void send(200, await control.refundDispute(b, await readJson(req))); }
+        if (req.method === 'POST' && c === 'dispute-decline') { allow('owner'); return void send(200, control.declineDispute(b)); }
       }
       throw new ApiError(404, 'not_found', 'Нет такого адреса');
     } catch (e) {

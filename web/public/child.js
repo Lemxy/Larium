@@ -7,6 +7,7 @@ const STATUS = {
   failed: 'ბანკმა უარყო', refunding: 'თანხა ბრუნდება', refunded: 'თანხა დაბრუნდა',
 };
 const REASON = {
+  dispute: 'საჩივარი',
   over_limit: 'ლიმიტზე მეტია', category_not_allowed: 'კატეგორია არ არის ნებადართული',
   hidden_text: 'დამალული ტექსტი აღწერაში', unusual_quantity: 'ბევრი რაოდენობა', suspicious_description: 'საეჭვო ტექსტი აღწერაში', mandate_expired: 'მანდატის ვადა ამოიწურა', no_mandate: 'მანდატი არ არის',
   out_of_stock: 'მარაგში აღარ არის', product_changed: 'ფასი შეიცვალა', owner_rejected: 'თქვენ უარი თქვით',
@@ -15,13 +16,14 @@ const REASON = {
   checkout_expired: 'მაღაზიის ფასის ვადა გავიდა',
 };
 const EVENT = {
+  dispute_opened: 'საჩივარი გაიხსნა', dispute_declined: 'საჩივარი უარყოფილია',
   mandate_changed: 'მანდატი შეიცვალა', payment_blocked: 'გადახდა დაიბლოკა', paying: 'გადახდა გაიგზავნა',
   paid: 'გადახდილია', needs_confirmation: 'ელოდება დადასტურებას', rejected: 'უარყოფილია', failed: 'ბანკმა უარყო',
   refunding: 'თანხა ბრუნდება', refunded: 'თანხა დაბრუნდა', payment_unknown: 'ბანკის პასუხი უცნობია',
   refund_error: 'დაბრუნების შეცდომა', refund_failed: 'დაბრუნება ვერ მოხერხდა',
   owner_key_registered: 'მოწყობილობა დარეგისტრირდა', receipt_invalid: 'ქვითრის ხელმოწერა არასწორია',
 };
-const ALERT = new Set(['payment_blocked', 'rejected', 'failed', 'refund_failed', 'refund_error', 'needs_confirmation', 'receipt_invalid']);
+const ALERT = new Set(['dispute_opened', 'payment_blocked', 'rejected', 'failed', 'refund_failed', 'refund_error', 'needs_confirmation', 'receipt_invalid']);
 
 const el = (tag, text, className) => {
   const e = document.createElement(tag);
@@ -144,6 +146,66 @@ function report(p) {
   return box;
 }
 
+const KIND = { not_delivered: 'არ მიუტანეს', damaged: 'დაზიანებული მივიდა' };
+const refundOf = (p) => ({ vct: 'ge.larium.refund.1', purchase_id: p.purchaseId, amount: { amount: p.total, currency: 'GEL' }, iat: now() });
+
+// Досье грузится один раз при открытии: заказ, жалоба с фото, квитанция и записи журнала.
+async function fillDossier(box, p) {
+  const { dispute, events } = await api(`/purchases/${p.purchaseId}/dossier`);
+  const parts = [
+    el('p', `${p.product.shopName ?? p.shopId}. ${p.product.name} × ${p.quantity}. ${gel(p.total)} ₾`),
+    el('p', p.paymentReceipt ? 'გადახდის ქვითარი ხელმოწერილია' : 'გადახდის ქვითარი არ არის'),
+  ];
+  if (dispute.photo) {
+    const img = el('img');
+    img.src = dispute.photo;
+    img.alt = 'დედის ფოტო';
+    parts.push(img);
+  }
+  const history = el('ul');
+  history.append(...events.map((e) => el('li', `${new Date(e.at).toLocaleString('ka-GE')} ${EVENT[e.type] ?? e.type}`)));
+  parts.push(history);
+  box.append(...parts);
+}
+
+function renderDisputes(list) {
+  const open = list.filter((p) => p.dispute?.status === 'open');
+  $('disputes-empty').hidden = open.length > 0;
+  const key = open.map((p) => p.purchaseId).join();
+  if (key === renderDisputes.key) return;
+  renderDisputes.key = key;
+  $('disputes').replaceChildren(...open.map((p) => {
+    const li = el('li', undefined, 'stamp');
+    const head = el('p', undefined, 'stamp-head');
+    head.append(el('strong', p.product.name), el('span', ` ${gel(p.total)} ₾`, 'stamp-sum'));
+    const why = el('p', KIND[p.dispute.kind] ?? p.dispute.kind, 'stamp-why');
+    const note = el('p', p.dispute.note, 'stamp-why');
+    const file = el('details', undefined, 'dossier');
+    file.append(el('summary', 'საქმის მასალები'));
+    file.addEventListener('toggle', () => {
+      if (file.open && file.children.length === 1) fillDossier(file, p).catch(() => file.append(el('p', 'ვერ ჩაიტვირთა', 'error')));
+    });
+    const yes = el('button', 'თანხის დაბრუნება', 'btn-confirm');
+    const no = el('button', 'უარი', 'btn-reject');
+    yes.type = no.type = 'button';
+    const message = el('p', undefined, 'error');
+    const act = (path, body) => async () => {
+      yes.disabled = no.disabled = true;
+      try { await api(`/purchases/${p.purchaseId}/${path}`, 'POST', await body()); } catch {
+        message.textContent = 'ვერ შესრულდა. დაბრუნებას მხოლოდ თქვენი მოწყობილობა ადასტურებს.';
+        yes.disabled = no.disabled = false;
+      }
+      refresh();
+    };
+    yes.addEventListener('click', act('refund', async () => ({ approval: await signJws(refundOf(p)) })));
+    no.addEventListener('click', act('dispute-decline', async () => ({})));
+    const actions = el('div', undefined, 'stamp-actions');
+    actions.append(yes, no);
+    li.append(head, why, note, file, actions, message);
+    return li;
+  }));
+}
+
 function renderPurchases(list) {
   const pending = list.filter((p) => p.status === 'needs_confirmation');
   $('pending-empty').hidden = pending.length > 0;
@@ -177,7 +239,7 @@ function renderPurchases(list) {
   }));
   }
 
-  const rows = list.map((p) => `${p.purchaseId}:${p.status}`).join();
+  const rows = list.map((p) => `${p.purchaseId}:${p.status}`).join(); // перерисовка только при изменении
   if (rows === renderPurchases.rows) return;
   renderPurchases.rows = rows;
   $('purchase-rows').replaceChildren(...list.slice().reverse().map((p) => {
@@ -210,6 +272,7 @@ async function refresh() {
     const [m, { purchases }] = await Promise.all([api('/mandate'), api('/purchases')]);
     renderMandate(m);
     renderPurchases(purchases);
+    renderDisputes(purchases);
     renderEvents((await api(`/events?after=${lastEvent}`)).events);
   } catch {}
 }
