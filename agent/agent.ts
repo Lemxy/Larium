@@ -9,43 +9,28 @@ import { newSigningKey, publicJwk } from '../control/jws.ts';
 import { calendar, describe, gel, runTurn, SYSTEM, type Llm, type Message, type Tool } from './loop.ts';
 
 const env = process.env;
-if (!env.GROQ_API_KEY || !env.AGENT_TOKEN) throw new Error('Нужны GROQ_API_KEY и AGENT_TOKEN');
+if (!env.DEEPSEEK_API_KEY || !env.AGENT_TOKEN) throw new Error('Нужны DEEPSEEK_API_KEY и AGENT_TOKEN');
 const control = env.CONTROL_URL ?? 'http://localhost:4003';
 const webOrigin = env.WEB_ORIGIN ?? 'http://localhost:3000';
 
-// Запасные ключи Groq: дневной лимит одного ключа кончается за несколько прогонов e2e.
-// Порядок: GROQ_API_KEY, затем GROQ_API_KEY_2, _3 и дальше по номеру.
-const groqNumber = (name: string) => Number(name.split('_')[3] ?? 1);
-const groqKeys = Object.keys(env).filter((k) => /^GROQ_API_KEY(_\d+)?$/.test(k) && env[k])
-  .sort((a, b) => groqNumber(a) - groqNumber(b)).map((k) => env[k]!);
-let groqKey = 0;
-
 // Вызов модели только здесь: чтобы сменить провайдера, меняется одна функция.
 const llm: Llm = async (messages, tools) => {
-  for (let attempt = 0, switched = 0; attempt < 5; attempt++) {
-    const res = await fetch('https://api.groq.com/openai/v1/chat/completions', {
+  for (let attempt = 0; attempt < 4; attempt++) {
+    const res = await fetch('https://api.deepseek.com/chat/completions', {
       method: 'POST',
-      headers: { authorization: `Bearer ${groqKeys[groqKey]}`, 'content-type': 'application/json' },
-      body: JSON.stringify({ model: env.GROQ_MODEL || 'openai/gpt-oss-120b', temperature: 0, messages, tools }),
+      headers: { authorization: `Bearer ${env.DEEPSEEK_API_KEY}`, 'content-type': 'application/json' },
+      // Режим размышлений выключен: с ним DeepSeek требует возвращать reasoning_content в каждом шаге цикла.
+      body: JSON.stringify({ model: env.DEEPSEEK_MODEL || 'deepseek-flash', thinking: { type: 'disabled' }, temperature: 0, messages, tools }),
       signal: AbortSignal.timeout(60_000),
     });
-    if (res.status === 429) {
-      // Сначала пробуем другой ключ: ждать дневной лимит бессмысленно. Ждём, только если упёрлись все.
-      if (switched++ < groqKeys.length - 1) {
-        groqKey = (groqKey + 1) % groqKeys.length;
-        console.error(`Groq: лимит, переключаюсь на ключ ${groqKey + 1}`);
-        attempt--;
-        continue;
-      }
-      await new Promise((r) => setTimeout(r, (Number(res.headers.get('retry-after')) || 10) * 1000));
+    if ([429, 500, 503].includes(res.status)) {
+      await new Promise((r) => setTimeout(r, (Number(res.headers.get('retry-after')) || 3) * 1000));
       continue;
     }
-    // Groq иногда отвечает 400, если модель сама испортила вызов инструмента: повторяем.
-    if (res.status === 400 && attempt < 2) continue;
-    if (!res.ok) throw new Error(`Groq ${res.status}: ${await res.text()}`);
+    if (!res.ok) throw new Error(`DeepSeek ${res.status}: ${await res.text()}`);
     return ((await res.json()) as any).choices[0].message;
   }
-  throw new Error('Groq: лимит запросов');
+  throw new Error('DeepSeek: сервис не отвечает');
 };
 
 // Ключ агента: им MCP-сервер подписывает закрытые мандаты. Ребёнок вписывает его публичную часть в cnf мандата,

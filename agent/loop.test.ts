@@ -83,7 +83,7 @@ test('модель упала после покупки: покупка не т�
   let step = 0;
   const result = await runTurn({
     llm: async (messages) => {
-      if (step++) { sent = messages.at(-1)!.content; throw new Error('Groq 413'); }
+      if (step++) { sent = messages.at(-1)!.content; throw new Error('LLM error'); }
       return { tool_calls: [call('request_purchase', '{"shopId":"s","productId":"p","quantity":1}')] };
     },
     callTool: async () => '{"purchaseId":"x","status":"paid","total":650,"product":{"name":"n"},"paymentMandateJws":"long-jws"}',

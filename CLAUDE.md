@@ -45,7 +45,7 @@
 
 - Весь проект на TypeScript, включая `web/` и `shops/`. Node запускает `.ts` напрямую.
 - База: SQLite через встроенный `node:sqlite`. Каталоги магазинов в JSON.
-- Модель агента: Groq, `openai/gpt-oss-120b`, ключ `GROQ_API_KEY` в `.env`.
+- Модель агента: DeepSeek, `deepseek-flash`, ключ `DEEPSEEK_API_KEY` в `.env`.
 - Тесты: встроенный `node:test`. Переменные окружения перечислены в `.env.example`.
 
 ## Оплата через TBC

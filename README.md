@@ -30,7 +30,7 @@ flowchart LR
   web["web/: site server"] -->|POST /chat| agent
   web -->|OWNER_TOKEN, after child's password| control
   subgraph agent["agent/ (LLM)"]
-    loop[Groq gpt-oss-120b tool loop] -->|stdio| mcp[MCP server]
+    loop[DeepSeek tool loop] -->|stdio| mcp[MCP server]
   end
   mcp -->|search, signed checkout| shops["shops/ (mock catalogs)"]
   mcp -->|AGENT_TOKEN: ids, checkout_jwt, signed closed mandate| control
@@ -73,7 +73,7 @@ The API between parts is in [API.md](API.md).
 
 ## How the AI part works
 
-- Model: `openai/gpt-oss-120b` on Groq, OpenAI-compatible tool calling, temperature 0.
+- Model: `deepseek-flash` (DeepSeek API), OpenAI-compatible tool calling, temperature 0, thinking mode off.
   The call lives in one function in `agent/agent.ts`, so the provider can be swapped there.
 - Tools (MCP, `@modelcontextprotocol/sdk`, stdio): `search_products`, `request_purchase`, `get_purchase`.
   The chat service is the MCP client; the MCP server is the only path from the agent to shops and control.
@@ -140,7 +140,7 @@ customer authentication is the child's confirmation, and deferred or recurring p
 
 | Part | Status |
 |---|---|
-| LLM (Groq `gpt-oss-120b`) | Real API calls |
+| LLM (DeepSeek `deepseek-flash`) | Real API calls |
 | MCP client and server | Real, `@modelcontextprotocol/sdk` over stdio |
 | Bank transfers | Real calls to **TBC BIS sandbox** (`test-api.tbcbank.ge`): OAuth client credentials, `POST /bab/v1/transfers/single`, status checks. The sandbox itself returns mocked answers. |
 | Bank decline | **Mocked.** The sandbox accepts any amount, so `DEMO_DECLINE_AMOUNT` makes `payment/` treat one amount as declined without calling the bank. |
@@ -204,7 +204,7 @@ than the TBC sandbox.
 - Child sessions live in memory: after a restart the child logs in again.
 - The site loads its fonts from Google Fonts; offline it falls back to Sylfaen.
 - Georgian reply templates were not checked by a native speaker.
-- Groq's per-minute limit can cause short pauses; the agent retries after `retry-after`.
+- The agent retries a few times when the DeepSeek API is busy (429, 500, 503); chat text goes to that external API.
 
 **Scaling.** Control and payment are small services over SQLite; for many families they would move to Postgres
 with a row per family mandate. The model call is stateless and can be scaled or swapped. The polling of bank
@@ -212,7 +212,7 @@ status would become a queue.
 
 ## Running it
 
-Requirements: Node.js 26 (runs `.ts` directly; uses `node:sqlite`), a Groq API key, a TBC developer portal
+Requirements: Node.js 26 (runs `.ts` directly; uses `node:sqlite`), a DeepSeek API key, a TBC developer portal
 app with the products "BIS - Accounts - Test" and "BIS - Transfers - Test".
 
 ```sh
@@ -222,14 +222,14 @@ cp .env.example .env
 
 The agent's signing key is created on the first start in `agent/agent-key.pem` (git-ignored; `AGENT_KEY_FILE`
 changes the path). Fill `.env`: `TBC_BASE_URL=https://test-api.tbcbank.ge`, the app's Key and Secret as `TBC_CLIENT_ID` and
-`TBC_CLIENT_SECRET`, `GROQ_API_KEY` (optionally backups `GROQ_API_KEY_2`, `GROQ_API_KEY_3` and so on, used in turn when a key hits a Groq limit), four different random strings for `OWNER_TOKEN`, `AGENT_TOKEN`,
+`TBC_CLIENT_SECRET`, `DEEPSEEK_API_KEY`, four different random strings for `OWNER_TOKEN`, `AGENT_TOKEN`,
 `SHOP_TOKEN`, `INTERNAL_TOKEN`, a `CHILD_PASSWORD` for the child's panel, and optionally `DEMO_DECLINE_AMOUNT=1313`
 (the price of sugar in the mock shop).
 
 ```sh
 npm test       # unit and HTTP tests, no network, no .env needed
 npm start      # all services; open http://localhost:3000 (parent) and http://localhost:3000/child (child)
-npm run e2e    # full run with real Groq and TBC sandbox, checks every scenario, exit code 1 on failure
+npm run e2e    # full run with real DeepSeek and TBC sandbox, checks every scenario, exit code 1 on failure
 ```
 
 `npm run e2e` starts all services with temporary databases and goes through: purchase within the limit,
