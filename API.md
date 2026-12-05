@@ -10,14 +10,14 @@
 Кто кого вызывает:
 
 ```
-web     -> agent    чат
+web     -> agent    чат, ключ агента для cnf
 web     -> control  мандат, подтверждение, журнал
-agent   -> shops    поиск (только чтение)
-agent   -> control  заявка на покупку
-control -> shops    проверка товара, заказ
-control -> payment  платёж, возврат
+agent   -> shops    поиск, подписанная корзина (POST /checkout)
+agent   -> control  заявка на покупку с checkout_jwt и закрытым мандатом
+control -> shops    проверка товара, ключ магазина, заказ
+control -> payment  платёж, возврат, ключ payment
 shops   -> control  callback: товара нет
-payment -> control  callback: статус платежа
+payment -> control  callback: статус платежа с квитанцией
 ```
 
 MCP-сервер с инструментами `search_products`, `request_purchase`, `get_purchase` живёт в `agent/`
@@ -27,10 +27,11 @@ MCP-сервер с инструментами `search_products`, `request_purch
 
 - Чтение (`GET /mandate`, `/purchases`, `/events`) требует `OWNER_TOKEN` или `AGENT_TOKEN`.
 - Подозрительный текст в описании товара: `rejected`, `suspicious_description`, событие `payment_blocked`.
-- Агент передаёт только `shopId`, `productId`, `quantity`. Цену, категорию и получателя `control`
-  берёт сам из магазина и своих настроек. Текст из описания товара на сумму и получателя не влияет.
-- Менять мандат и подтверждать покупку может только запрос с `Authorization: Bearer <OWNER_TOKEN>`.
-  Это токен ребёнка, у `agent` его нет.
+- Модель выбирает только `shopId`, `productId`, `quantity`. Цену и получателя фиксирует подпись магазина
+  (`checkout_jwt`), закрытый мандат над ней подписывает ключ агента из `cnf`; категорию и живую цену `control`
+  берёт у магазина сам. Текст из описания товара на сумму и получателя не влияет.
+- Менять мандат и подтверждать покупку может только запрос с `Authorization: Bearer <OWNER_TOKEN>`
+  и подписью ключа ребёнка. Токен ребёнка у `agent` нет, ключ ребёнка есть только в его браузере.
 - `agent -> control`: `AGENT_TOKEN`. `shops -> control`: `SHOP_TOKEN`.
   `control <-> payment`: `INTERNAL_TOKEN`. Все токены в `.env`.
 
@@ -48,6 +49,9 @@ MCP-сервер с инструментами `search_products`, `request_purch
 
 `GET /products/{shopId}/{productId}` возвращает один товар в том же виде.
 
+`POST /checkout` `{"shopId", "productId", "quantity"}` -> `{"checkout_jwt"}`: ES256 подпись магазина над
+`{merchant, items: [{productId, name, quantity, price}], total: {amount, currency}, iat, exp}`. Ключ: `GET /jwks`.
+
 `POST /orders` `{"purchaseId", "shopId", "productId", "quantity"}` -> `{"orderId", "status": "accepted"}`.
 Повтор с тем же `purchaseId` не создаёт второй заказ.
 
@@ -59,11 +63,12 @@ MCP-сервер с инструментами `search_products`, `request_purch
 Сайт отдаёт `/` (чат мамы) и `/child` (панель ребёнка) и проксирует `/api/*`. `OWNER_TOKEN` хранит сервер сайта.
 `POST /api/login` `{"password"}` ставит cookie `sid` (HttpOnly, SameSite=Strict). Без неё закрыты
 `/api/mandate`, `/api/purchases`, `/api/purchases/{id}/confirm|reject`, `/api/events`.
+Тоже только после входа: `GET /api/session` (проверка входа) и `GET /api/agent-key` (ключ агента для `cnf`).
 `/api/chat` и `/api/chat/{sessionId}/messages` открыты. Запросы кроме GET только с `content-type: application/json`.
 
 ## control
 
-`GET /mandate`, `PUT /mandate` (только `OWNER_TOKEN`)
+`GET /mandate` (`OWNER_TOKEN` или `AGENT_TOKEN`), `PUT /mandate` (только `OWNER_TOKEN`)
 
 ```json
 {"budget": 30000, "perPurchaseLimit": 15000,
@@ -71,14 +76,17 @@ MCP-сервер с инструментами `search_products`, `request_purch
  "spent": 650, "ap2": {"vct": "mandate.payment.open.1", "constraints": [], "iat": 0}}
 ```
 
-`PUT` принимает первые четыре поля и создаёт новый мандат: `spent` начинается с нуля.
-`spent` и `ap2` только для чтения.
+`PUT /mandate` принимает `{"mandate": "<JWS>", "key": <JWK>}`: открытый мандат AP2 (`mandate.payment.open.1`
+с четырьмя ограничениями и `cnf.jwk`, ключом агента из `GET agent/key`), подписанный ES256 ключом ребёнка. `key` (публичный, EC P-256) нужен только в первый раз:
+он регистрируется и дальше не меняется. `iat` нового мандата больше, чем у действующего. Новый мандат: `spent` с нуля.
+`GET` отвечает четырьмя полями выше, а также `spent`, `ap2` (документ), `signature` (JWS), `ownerKey` и `agentKey`.
+Ошибки: `bad_key`, `bad_signature` (403), `bad_mandate`, `stale_mandate` (409).
 
 `POST /purchases` (агент)
 
 ```json
 {"requestId": "uuid", "shopId": "shop1", "productId": "p42", "quantity": 1, "reason": "почему выбран",
- "deliverBy": "2026-12-11"}
+ "deliverBy": "2026-12-11", "checkout_jwt": "<JWS магазина>", "payment_mandate": "<JWS агента>"}
 ```
 
 Ответ и `GET /purchases/{id}`:
@@ -88,22 +96,28 @@ MCP-сервер с инструментами `search_products`, `request_purch
  "reasonCode": "over_limit", "product": {}}
 ```
 
-`deliverBy` необязателен. Покупка также содержит `shopId`, `productId`, `quantity`, `reason`,
-`paymentMandate` и `paymentReceipt` (или `null`). `GET /purchases` отвечает `{"purchases": [...]}`.
+`deliverBy` необязателен. `checkout_jwt` (действует 1 час) берёт у магазина MCP-сервер агента (`POST shops/checkout`),
+`payment_mandate` это закрытый мандат `mandate.payment.1` с `transaction_id = sha256(checkout_jwt)`, подписанный ключом
+агента из `cnf`. Неверная подпись: `rejected` с `bad_checkout` или `bad_payment_mandate`, событие `payment_blocked`.
+Покупка также содержит `shopId`, `productId`, `quantity`, `reason`, `deliverBy`, `checkout`, `paymentMandate`,
+`paymentMandateJws`, `paymentReceipt`, `refundReceipt`, `confirmation` (подписи или `null`). `GET /purchases` отвечает `{"purchases": [...]}`.
 
 Повтор с тем же `requestId` возвращает ту же покупку.
 
 | `status` | Значение |
 |---|---|
 | `needs_confirmation` | дороже лимита или остатка бюджета, ждём ребёнка |
-| `rejected` | причина в `reasonCode`: категория, срок мандата, нет в наличии, доставка позже срока, изменилась цена, отказ |
+| `rejected` | причина в `reasonCode`: `no_mandate`, `mandate_expired`, `suspicious_description`, `category_not_allowed`, `out_of_stock`, `delivery_too_late`, `bad_checkout`, `bad_payment_mandate`; при подтверждении ещё `product_changed`, `checkout_expired`, `owner_rejected` |
 | `paying` | платёж отправлен |
 | `paid` | оплачено, заказ принят |
 | `failed` | банк отклонил, деньги не списаны |
 | `refunding` | товара нет, идёт возврат |
 | `refunded` | деньги вернулись |
 
-`POST /purchases/{id}/confirm`, `POST /purchases/{id}/reject` (только `OWNER_TOKEN`).
+`POST /purchases/{id}/confirm` `{"confirmation": "<JWS>"}`: подпись ключа ребёнка над
+`{"vct": "ge.larium.confirmation.1", "purchase_id", "amount": {"amount", "currency": "GEL"}, "iat"}`, не старше 10 минут.
+`POST /purchases/{id}/reject` без подписи. Оба только с `OWNER_TOKEN`.
+У покупки есть `confirmation` (JWS или `null`) и `paymentReceipt` (поля квитанции и `jws`, подписанный payment).
 
 `GET /purchases` список для сайта.
 
@@ -118,6 +132,8 @@ MCP-сервер с инструментами `search_products`, `request_purch
 
 `POST /chat` `{"sessionId", "message"}` -> `{"ok": true}`
 
+`GET /key` -> `{"jwk"}`: публичный ключ агента для `cnf` мандата. Закрытый ключ в `agent/agent-key.pem`.
+
 `GET /chat/{sessionId}/messages?after=<id>`
 
 ```json
@@ -128,10 +144,12 @@ MCP-сервер с инструментами `search_products`, `request_purch
 
 ## payment (сайту и магазинам не нужен)
 
-`POST /payments` `{"purchaseId", "amount", "description"}`. Для каждой операции `payment` создаёт свой случайный `transferExternalId` и хранит его у себя.
-Платёж и возврат отвечают `{"status": "success" | "failed" | "pending"}`.
+`POST /payments` `{"purchaseId", "amount", "description", "reference"}`, где `reference` это хеш закрытого мандата. Для каждой операции `payment` создаёт свой случайный `transferExternalId` и хранит его у себя.
+Платёж и возврат отвечают `{"status": "success" | "failed" | "pending", "receipt": "<JWS>" | null}`.
+Квитанция подписана ключом payment (ES256) и содержит `operation`, `payment_id`, `reference`, `amount`, `status` (`Success`/`Error`).
+Публичный ключ: `GET /jwks`.
 Для `pending` потом приходит `POST control/callbacks/payment`
-`{"purchaseId", "operation": "payment" | "refund", "status"}`.
+`{"purchaseId", "operation": "payment" | "refund", "status", "receipt"}`. Без верной квитанции control статус не меняет.
 `POST /payments/{purchaseId}/refund`, `GET /payments/{purchaseId}`, `GET /balance`.
 
 ## AP2
@@ -139,13 +157,17 @@ MCP-сервер с инструментами `search_products`, `request_purch
 Мандаты сделаны в духе AP2 v0.2 (`control/ap2.ts`): открытый `mandate.payment.open.1`
 с ограничениями `payment.amount_range`, `payment.budget`, `payment.execution_date` и своим
 `ge.larium.allowed_categories`; на каждый платёж закрытый `mandate.payment.1` и квитанция.
-Это **не полное соответствие**: нет SD-JWT, подписей ES256, `cnf`, `checkout_jwt` и подписанных квитанций.
+Цепочка ES256 (`control/jws.ts`): ребёнок подписывает открытый мандат с ключом агента в `cnf`, магазин подписывает
+`checkout_jwt`, агент подписывает закрытый мандат над ним, payment подписывает квитанции платежа и возврата.
+Это **не полное соответствие**: формат не SD-JWT VC, выборочного раскрытия нет.
 Подтверждение человеком при превышении лимита это наш шаг, AP2 его не описывает.
 
 ## Запуск
 
 `npm start` в корне поднимает все сервисы, `npm test` запускает тесты, `npm run e2e` сквозную проверку.
 Сначала `npm install` в `agent/`. Секреты из `.env` каждый сервис получает только свои (`env.ts`).
+Ключ агента создаётся при первом запуске в `agent/agent-key.pem` (путь меняет `AGENT_KEY_FILE`), ключи payment
+и магазинов создаются сами.
 
 ## Позже
 

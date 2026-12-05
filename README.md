@@ -32,9 +32,9 @@ flowchart LR
   subgraph agent["agent/ (LLM)"]
     loop[Groq gpt-oss-120b tool loop] -->|stdio| mcp[MCP server]
   end
-  mcp -->|search, read only| shops["shops/ (mock catalogs)"]
-  mcp -->|AGENT_TOKEN: shopId, productId, quantity| control
-  control["control/ (no LLM): mandate, rules, audit log, SQLite"] -->|price, category, order| shops
+  mcp -->|search, signed checkout| shops["shops/ (mock catalogs)"]
+  mcp -->|AGENT_TOKEN: ids, checkout_jwt, signed closed mandate| control
+  control["control/ (no LLM): mandate, rules, signatures, audit log, SQLite"] -->|price, category, key, order| shops
   control -->|INTERNAL_TOKEN| payment["payment/: TBC BIS sandbox, SQLite"]
   payment -->|status callback| control
   shops -->|out_of_stock callback| control
@@ -53,17 +53,22 @@ The API between parts is in [API.md](API.md).
 
 ### A purchase, step by step
 
-1. The model calls `search_products` and then `request_purchase` with `shopId`, `productId`, `quantity`.
-   It never sends a price, a recipient or an amount.
-2. `control` fetches the product from the shop itself and checks, in this order: mandate exists and is not
+1. The model calls `search_products` and then `request_purchase` with `shopId`, `productId`, `quantity` only.
+   The model never writes a price, a recipient or an amount.
+2. The MCP server (code, not the model) gets a `checkout_jwt` signed by the shop, builds the closed payment
+   mandate over it and signs it with the agent's key, then sends both to control.
+3. `control` fetches the product from the shop itself and checks, in this order: mandate exists and is not
    expired, suspicious text in name or description, category allowed, in stock, delivery date before the
-   deadline. Any failure means `rejected`; no human can override it.
-3. Then limits: above the per-purchase limit or the remaining budget means `needs_confirmation`.
-   The child confirms or rejects. On confirm, control fetches the product again and refuses if the price changed.
-4. Otherwise control writes a closed payment mandate and calls `payment`, which sends a TBC transfer.
-5. On success control places the order. If the shop later reports `out_of_stock`, control refunds through
+   deadline, then the shop's and the agent's signatures against the live price. Any failure means `rejected`;
+   no human can override it.
+4. Then limits: above the per-purchase limit or the remaining budget means `needs_confirmation`.
+   The child confirms with a signature from their device, or rejects. On confirm, control fetches the product
+   again and refuses if the price changed or the shop's checkout (valid 1 hour) expired.
+5. Otherwise control calls `payment` with a reference to the closed mandate; `payment` sends a TBC transfer and
+   answers with a signed receipt.
+6. On success control places the order. If the shop later reports `out_of_stock`, control refunds through
    `payment`, and the agent tells the parent and suggests a replacement in stock.
-6. Every step is an event in the audit log (`GET /events`). The agent watches purchase statuses and tells the
+7. Every step is an event in the audit log (`GET /events`). The agent watches purchase statuses and tells the
    parent about confirmations, declines and refunds without being asked.
 
 ## How the AI part works
@@ -94,11 +99,38 @@ agent and merchant, which in our case is a mock.
   `payment.amount_range` (per-purchase limit), `payment.budget`, `payment.execution_date` and our own
   `ge.larium.allowed_categories` (AP2 has no category constraint). Control makes its decisions by reading these
   constraints, not a separate copy of the limits.
-- Each payment gets a closed mandate `mandate.payment.1` (payee, amount in GEL, instrument, `transaction_id`)
-  and a payment receipt with `Success` or `Error`.
-- **Not full AP2:** no SD-JWT, no ES256 signatures, no `cnf` key binding, no `checkout_jwt`, and receipts
-  are not signed. `transaction_id` is a hash of our purchase fields, not of a `checkout_jwt`; the receipt is
-  computed when read. Human confirmation above the limit is our addition; AP2 does not describe it.
+- The open mandate carries `cnf.jwk`: the public key of our agent. Only that agent can spend under it.
+- For each purchase the shop signs a `checkout_jwt` (item, quantity, price, `exp`). The agent builds a closed
+  mandate `mandate.payment.1` with `transaction_id = sha256(checkout_jwt)`, payee and amount from the checkout,
+  and signs it with its key. Control checks both signatures and that they match the request and the live price.
+- `payment/` answers every payment and refund with a signed receipt (`Success` or `Error`) whose `reference` is the
+  hash of the closed mandate.
+
+```mermaid
+flowchart LR
+  child([Child's key]) -->|signs open mandate, cnf = agent key| control
+  shop([Shop's key]) -->|signs checkout_jwt| agentk
+  agentk([Agent's key]) -->|signs closed mandate over checkout_jwt| control
+  control -->|pays only if all three verify| payment
+  payment([Payment's key]) -->|signs payment and refund receipts| control
+```
+
+**Who signs what** (ES256 compact JWS, `control/jws.ts`, no libraries). A signature only proves consent if the
+person who consents holds the key, so the keys sit with the parties, not with control:
+
+| Document | Signed by | Checked by | What it stops |
+|---|---|---|---|
+| Open mandate (limits) | the child's key, created in the browser with WebCrypto, not extractable, kept in IndexedDB | control on `PUT /mandate`; it then decides only by the signed constraints | raising limits with a stolen `OWNER_TOKEN` or a compromised site server; replaying an old mandate to reset spending (`iat` must grow) |
+| Confirmation above the limit (`ge.larium.confirmation.1`) | the child's key | control on `confirm`: same purchase, same amount, not older than 10 minutes | confirming from the parent's chat, the agent or the site server |
+| Checkout (`checkout_jwt`) | the shop's key (`GET /jwks` on shops) | control: merchant, item, quantity, total equal to the live price, not expired | the agent or anyone in between changing the price or the item |
+| Closed payment mandate | the agent's key, the one named in `cnf` (`agent/agent-key.pem`, the MCP server signs) | control: signature, `transaction_id` equals `sha256(checkout_jwt)`, payee and amount match | buying with a stolen `AGENT_TOKEN` but without the agent's key; a different agent spending the mandate |
+| Payment and refund receipts | `payment/`'s own key (`GET /jwks`) | control, before it marks a purchase `paid`, `failed` or `refunded`: signature, operation, purchase id, amount, `reference` equal to the hash of the closed mandate | a forged callback: without the key it cannot move a purchase to `paid` or `refunded` |
+
+The child's key is registered with the first mandate (trust on first use) and cannot be replaced afterwards.
+
+**Not full AP2:** mandates are plain JSON in compact JWS, not SD-JWT verifiable credentials, so there is no selective
+disclosure (between our own services there is nothing to hide). The three mock shops share one key, new on every
+start. Human confirmation above the limit is our addition (`ge.larium.confirmation.1`); AP2 does not describe it.
 
 **TBC Open Banking ideas.** We could not use TBC Open Banking PIS (even the test environment needs a company
 certificate issued after a review), but the design follows it: customer consent is our mandate, strong
@@ -127,8 +159,9 @@ than the TBC sandbox.
   only after `CHILD_PASSWORD` and uses an `HttpOnly`, `SameSite=Strict` cookie. The parent's chat cannot confirm
   purchases. Non-GET requests must be JSON, so another page cannot post to the site. Static files come from a fixed list.
 - **The agent cannot pay.** It has no bank keys and no owner token; it reaches control only with
-  `AGENT_TOKEN`, which can request purchases and read statuses. Changing the mandate and confirming need
-  `OWNER_TOKEN` (the child's). Each service gets only its own secrets from `.env` (`env.ts`, tested).
+  `AGENT_TOKEN`, which can request purchases and read statuses, and every request also needs the agent's
+  signature with the key named in the mandate's `cnf`. Changing the mandate and confirming need `OWNER_TOKEN`
+  (the child's) and the child's device signature. Each service gets only its own secrets from `.env` (`env.ts`, tested).
 - **Prompt injection.** Product text is untrusted. The main defence is structural: price, category and
   recipient come from the shop and from control, never from the model. On top, control rejects products whose
   text looks like instructions (`suspicious_description`, event `payment_blocked`).
@@ -141,12 +174,18 @@ than the TBC sandbox.
 - **Unknown outcome is not failure.** A timeout leaves the purchase `paying`; `payment/` later finds the
   transfer by its external id and sends a callback. Money is never marked as not taken when it might have been.
 - **Price changed while waiting** for the child: the confirmation does not pay.
+- **Signatures** (see the table above): the mandate and confirmations need the child's device key, a purchase
+  needs the shop's signed checkout and the agent's signed closed mandate, and it becomes `paid` or `refunded` only
+  with a receipt signed by `payment/`.
 - **Declined payment:** status `failed`, budget not spent, the parent is told the money was not taken.
 
 ## Trade-offs and known limitations
 
-- AP2 without signatures (see above): signing needs key management for the child's device, which did not fit
-  in two days. Next step: SD-JWT mandates signed on the child's side and verified by control.
+- The child's signing key lives in one browser. A new device or cleared site data means no key: today the fix is
+  a new control database. Next step: register a second device, signed by the first.
+- AP2 parts we skipped: SD-JWT format and selective disclosure (see above).
+- The agent's key is a file next to the agent (`agent/agent-key.pem`, git-ignored). If it is lost, the child signs a
+  new mandate with the new key in `cnf`.
 - Secrets are separated by environment variables per process, not by OS users or containers: the agent's
   process could technically read `.env`. In production each service would run in its own container.
 - Saving a new or edited mandate starts spending from zero.
@@ -157,7 +196,9 @@ than the TBC sandbox.
   list of watched purchases live in memory.
 - A transfer the bank never finds stays `pending`; this needs manual review.
 - If the shop does not answer an order, control refunds, although the shop might have accepted it.
-- No database migrations.
+- No real database migrations: new columns are added to an old database on start, nothing else changes.
+- The shop's signed checkout is valid for 1 hour: a confirmation later than that is refused (`checkout_expired`),
+  the parent asks again.
 - The parent's chat has no login: whoever opens the site can write to the agent (spending is still bound by
   the mandate). All services listen on 127.0.0.1; to put the site online, add a password in the reverse proxy.
 - Child sessions live in memory: after a restart the child logs in again.
@@ -179,7 +220,8 @@ cd agent && npm install && cd ..
 cp .env.example .env
 ```
 
-Fill `.env`: `TBC_BASE_URL=https://test-api.tbcbank.ge`, the app's Key and Secret as `TBC_CLIENT_ID` and
+The agent's signing key is created on the first start in `agent/agent-key.pem` (git-ignored; `AGENT_KEY_FILE`
+changes the path). Fill `.env`: `TBC_BASE_URL=https://test-api.tbcbank.ge`, the app's Key and Secret as `TBC_CLIENT_ID` and
 `TBC_CLIENT_SECRET`, `GROQ_API_KEY`, four different random strings for `OWNER_TOKEN`, `AGENT_TOKEN`,
 `SHOP_TOKEN`, `INTERNAL_TOKEN`, a `CHILD_PASSWORD` for the child's panel, and optionally `DEMO_DECLINE_AMOUNT=1313`
 (the price of sugar in the mock shop).
@@ -191,15 +233,14 @@ npm run e2e    # full run with real Groq and TBC sandbox, checks every scenario,
 ```
 
 `npm run e2e` starts all services with temporary databases and goes through: purchase within the limit,
-prescription medicine refused, purchase above the limit confirmed by the child, bank decline, out of stock after
+a mandate without the child's key refused, a closed mandate signed by another key blocked, prescription medicine refused, purchase above the limit (a confirmation
+with a wrong key refused, then confirmed by the child), signed receipt, bank decline, out of stock after
 payment with refund and replacement offer, injection in a product description, delivery too late, status of an
 earlier purchase.
 
-The API can also be driven by hand:
+The API can also be driven by hand (set the mandate on the child's page first: it must be signed):
 
 ```sh
-curl -X PUT localhost:4003/mandate -H "authorization: Bearer $OWNER_TOKEN" -H "content-type: application/json" \
-  -d '{"budget":30000,"perPurchaseLimit":15000,"categories":["grocery","pharmacy_otc","household"],"validUntil":"2026-12-31"}'
 curl -X POST localhost:4002/chat -H "content-type: application/json" -d '{"sessionId":"demo","message":"მიყიდე წიწიბურა"}'
 curl localhost:4002/chat/demo/messages
 curl localhost:4003/events -H "authorization: Bearer $OWNER_TOKEN"
@@ -211,7 +252,7 @@ Money is in tetri (`15000` = 150 GEL).
 
 ```
 agent/    chat service, model loop (loop.ts), MCP server (mcp.ts), e2e run
-control/  mandate and payment rules, AP2-style documents, audit log
+control/  mandate and payment rules, AP2-style documents (ap2.ts), ES256 signatures (jws.ts), audit log
 payment/  TBC BIS sandbox client, idempotent transfers, refunds; probe.ts records what the sandbox accepts
 web/      site server and pages (no build step, plain JS)
 shops/    mock shops and catalog.json
