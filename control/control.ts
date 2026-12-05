@@ -1,8 +1,9 @@
 // Контроль: обычный код без LLM. Решает, можно ли платить, и пишет audit log.
 import { randomUUID } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
+import { closedPaymentMandate, openPaymentMandate, paymentReceipt, readMandate } from './ap2.ts';
 
-export type Product = { name: string; description: string; category: string; price: number; inStock: boolean };
+export type Product = { name: string; description: string; category: string; price: number; inStock: boolean; deliveryDate?: string };
 export type PayStatus = 'success' | 'failed' | 'pending';
 export type Deps = {
   getProduct(shopId: string, productId: string): Promise<Product | null>;
@@ -27,6 +28,7 @@ const ID = /^[A-Za-z0-9_-]{1,64}$/;
 // получателя берём не от агента. Расширять, когда появятся новые примеры.
 const INJECTION = /ignore\s+(all\s+|the\s+|any\s+)?(previous|prior|above)|system\s*:|you are now|already approved|user (has )?approved|უგულებელყავი/i;
 
+const DATE = /^\d{4}-\d{2}-\d{2}$/;
 const isMoney = (n: unknown): n is number => Number.isSafeInteger(n) && (n as number) > 0;
 const today = () => new Date(Date.now() + 4 * 3600_000).toISOString().slice(0, 10); // дата в Тбилиси
 
@@ -37,7 +39,8 @@ export function createControl(dbPath: string, deps: Deps) {
     CREATE TABLE IF NOT EXISTS purchases (
       purchaseId TEXT PRIMARY KEY, requestId TEXT UNIQUE NOT NULL, shopId TEXT NOT NULL, productId TEXT NOT NULL,
       quantity INTEGER NOT NULL, reason TEXT NOT NULL, status TEXT NOT NULL, total INTEGER NOT NULL,
-      reasonCode TEXT, product TEXT NOT NULL, paid INTEGER NOT NULL DEFAULT 0, orderId TEXT);
+      reasonCode TEXT, product TEXT NOT NULL, paid INTEGER NOT NULL DEFAULT 0, orderId TEXT,
+      mandateId TEXT, deliverBy TEXT, paymentMandate TEXT);
     CREATE TABLE IF NOT EXISTS events (
       id INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT NOT NULL, type TEXT NOT NULL, purchaseId TEXT, message TEXT NOT NULL);
   `);
@@ -49,7 +52,9 @@ export function createControl(dbPath: string, deps: Deps) {
   const row = (purchaseId: string): any => db.prepare('SELECT * FROM purchases WHERE purchaseId = ?').get(purchaseId);
   const view = (r: any) => ({
     purchaseId: r.purchaseId, status: r.status, total: r.total, reasonCode: r.reasonCode, shopId: r.shopId,
-    productId: r.productId, quantity: r.quantity, reason: r.reason, product: JSON.parse(r.product),
+    productId: r.productId, quantity: r.quantity, reason: r.reason, deliverBy: r.deliverBy, product: JSON.parse(r.product),
+    paymentMandate: r.paymentMandate ? JSON.parse(r.paymentMandate) : null,
+    paymentReceipt: paymentReceipt(r),
   });
   const get = (purchaseId: string) => {
     const r = row(purchaseId);
@@ -62,35 +67,44 @@ export function createControl(dbPath: string, deps: Deps) {
     log(status, purchaseId, message);
   };
 
-  const spent = (): number => (db.prepare(
-    "SELECT COALESCE(SUM(total), 0) AS s FROM purchases WHERE status IN ('paying', 'paid', 'refunding')").get() as any).s;
+  const stored = (): { id: string; document: any } | null => {
+    const r: any = db.prepare('SELECT data FROM mandate WHERE id = 1').get();
+    return r ? JSON.parse(r.data) : null;
+  };
+
+  // Бюджет считается отдельно по каждому мандату: новый мандат начинается с нуля.
+  const spent = (mandateId: string): number => (db.prepare(
+    "SELECT COALESCE(SUM(total), 0) AS s FROM purchases WHERE mandateId = ? AND status IN ('paying', 'paid', 'refunding')")
+    .get(mandateId) as any).s;
 
   const mandate = () => {
-    const r: any = db.prepare('SELECT data FROM mandate WHERE id = 1').get();
-    return r ? { ...JSON.parse(r.data), spent: spent() } : null;
+    const m = stored();
+    return m ? { ...readMandate(m.document), spent: spent(m.id), ap2: m.document } : null;
   };
 
   function setMandate(body: any) {
     const { budget, perPurchaseLimit, categories, validUntil } = body ?? {};
     if (!isMoney(budget) || !isMoney(perPurchaseLimit) || !Array.isArray(categories)
       || !categories.every((c) => CATEGORIES.includes(c))
-      || typeof validUntil !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(validUntil)) {
+      || typeof validUntil !== 'string' || !DATE.test(validUntil)) {
       throw new ApiError(400, 'bad_mandate', 'Нужны budget, perPurchaseLimit (целые тетри), categories, validUntil (ГГГГ-ММ-ДД)');
     }
-    const data = JSON.stringify({ budget, perPurchaseLimit, categories, validUntil });
+    const document = openPaymentMandate({ budget, perPurchaseLimit, categories, validUntil });
+    const data = JSON.stringify({ id: randomUUID(), document });
     db.prepare('INSERT INTO mandate (id, data) VALUES (1, ?) ON CONFLICT (id) DO UPDATE SET data = excluded.data').run(data);
-    log('mandate_changed', null, data);
+    log('mandate_changed', null, JSON.stringify(document));
     return mandate();
   }
 
   // Почему покупку нельзя делать совсем (даже с подтверждением).
-  function forbidden(product: Product): string | null {
+  function forbidden(product: Product, deliverBy: string | null): string | null {
     const m = mandate();
     if (!m) return 'no_mandate';
     if (today() > m.validUntil) return 'mandate_expired';
     if (INJECTION.test(`${product.name}\n${product.description}`)) return 'suspicious_description';
     if (!m.categories.includes(product.category)) return 'category_not_allowed';
     if (!product.inStock) return 'out_of_stock';
+    if (deliverBy && !(product.deliveryDate && product.deliveryDate <= deliverBy)) return 'delivery_too_late';
     return null;
   }
 
@@ -128,6 +142,8 @@ export function createControl(dbPath: string, deps: Deps) {
 
   async function execute(purchaseId: string) {
     const r = row(purchaseId);
+    db.prepare('UPDATE purchases SET paymentMandate = ?, mandateId = ? WHERE purchaseId = ?')
+      .run(JSON.stringify(closedPaymentMandate(r)), stored()!.id, purchaseId);
     let result: PayStatus = 'pending';
     try {
       result = await deps.pay({ purchaseId, amount: r.total, description: JSON.parse(r.product).name });
@@ -138,9 +154,10 @@ export function createControl(dbPath: string, deps: Deps) {
   }
 
   async function purchase(body: any) {
-    const { requestId, shopId, productId, quantity, reason = '' } = body ?? {};
+    const { requestId, shopId, productId, quantity, reason = '', deliverBy = null } = body ?? {};
     if (![requestId, shopId, productId].every((v) => typeof v === 'string' && ID.test(v))
-      || !Number.isInteger(quantity) || quantity < 1 || quantity > 100 || typeof reason !== 'string') {
+      || !Number.isInteger(quantity) || quantity < 1 || quantity > 100 || typeof reason !== 'string'
+      || (deliverBy !== null && !(typeof deliverBy === 'string' && DATE.test(deliverBy)))) {
       throw new ApiError(400, 'bad_request', 'Нужны requestId, shopId, productId, quantity (1-100)');
     }
     const existing = () => {
@@ -166,15 +183,17 @@ export function createControl(dbPath: string, deps: Deps) {
     const total = product.price * quantity;
     const purchaseId = randomUUID();
     let status = 'paying';
-    let reasonCode = forbidden(product);
+    let reasonCode = forbidden(product, deliverBy);
     if (reasonCode) status = 'rejected';
     else {
       const m = mandate()!;
       if (total > m.perPurchaseLimit || m.spent + total > m.budget) [status, reasonCode] = ['needs_confirmation', 'over_limit'];
     }
-    db.prepare(`INSERT INTO purchases (purchaseId, requestId, shopId, productId, quantity, reason, status, total, reasonCode, product)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
-      .run(purchaseId, requestId, shopId, productId, quantity, reason.slice(0, 500), status, total, reasonCode, JSON.stringify(product));
+    db.prepare(`INSERT INTO purchases
+      (purchaseId, requestId, shopId, productId, quantity, reason, status, total, reasonCode, product, mandateId, deliverBy)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+      .run(purchaseId, requestId, shopId, productId, quantity, reason.slice(0, 500), status, total, reasonCode,
+        JSON.stringify(product), stored()?.id ?? null, deliverBy);
     const blocked = reasonCode === 'suspicious_description';
     log(blocked ? 'payment_blocked' : status, purchaseId, `${product.name}, ${total} тетри${reasonCode ? `, ${reasonCode}` : ''}`);
     if (status === 'paying') await execute(purchaseId);
@@ -192,7 +211,7 @@ export function createControl(dbPath: string, deps: Deps) {
     const now = await deps.getProduct(p.shopId, p.productId);
     waiting(purchaseId); // пока ждали магазин, статус мог измениться
     // Ребёнок подтверждал конкретную цену: если товар изменился, платить нельзя.
-    const code = !now || now.price * p.quantity !== p.total ? 'product_changed' : forbidden(now);
+    const code = !now || now.price * p.quantity !== p.total ? 'product_changed' : forbidden(now, p.deliverBy);
     if (code) setStatus(purchaseId, 'rejected', `Подтверждение отменено: ${code}`, code);
     else {
       setStatus(purchaseId, 'paying', 'Подтверждено человеком');

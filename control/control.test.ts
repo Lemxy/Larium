@@ -81,6 +81,36 @@ test('рецептурное, инъекция и истёкший мандат 
   assert.throws(() => control.setMandate({ budget: 1, perPurchaseLimit: 1, categories: ['pharmacy_rx'], validUntil: '2099-01-01' }));
 });
 
+test('новый мандат начинает бюджет с нуля', async () => {
+  const { control, buy } = setup();
+  await buy('cheap');
+  assert.equal(control.mandate().spent, 650);
+  const next = control.setMandate({ budget: 700, perPurchaseLimit: 700, categories: ['grocery'], validUntil: '2099-01-01' });
+  assert.equal(next.spent, 0);
+  assert.equal((await buy('cheap')).status, 'paid');
+});
+
+test('AP2: открытый мандат, закрытый мандат и квитанция', async () => {
+  const { control, buy } = setup();
+  const open = control.mandate().ap2;
+  assert.equal(open.vct, 'mandate.payment.open.1');
+  assert.deepEqual(open.constraints.map((c: any) => c.type),
+    ['payment.amount_range', 'payment.budget', 'payment.execution_date', 'ge.larium.allowed_categories']);
+  const p = await buy('cheap');
+  assert.equal(p.paymentMandate.vct, 'mandate.payment.1');
+  assert.deepEqual(p.paymentMandate.payment_amount, { amount: 650, currency: 'GEL' });
+  assert.equal(p.paymentReceipt!.status, 'Success');
+  assert.equal((await buy('big')).paymentMandate, null); // без подтверждения закрытого мандата нет
+});
+
+test('доставка позже срока: не покупаем', async () => {
+  const { control, products, calls } = setup();
+  products.cheap.deliveryDate = '2026-12-12';
+  const body = { requestId: 'd1', shopId: 'shop1', productId: 'cheap', quantity: 1, deliverBy: '2026-12-11' };
+  assert.equal((await control.purchase(body)).reasonCode, 'delivery_too_late');
+  assert.equal(calls.pay, 0);
+});
+
 test('отклонённый платёж: failed, бюджет не тратится', async () => {
   const { control, calls, buy } = setup({ payResult: 'failed' });
   assert.equal((await buy('cheap')).status, 'failed');
