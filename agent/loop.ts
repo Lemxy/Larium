@@ -77,20 +77,18 @@ export async function runTurn(options: {
   const messages = [...options.messages];
   const purchases = new Map<string, Purchase>();
   const offers: Offer[] = [];
-  const missing = new Set<string>();
+  const found = new Map<string, Offer[]>(); // запрос -> что нашлось, чтобы ни один товар не пропал из ответа
   const done = (modelText: string) => {
     const list = [...purchases.values()];
+    const bought = (o: Offer) => list.some((p) => p.shopId === o.shopId && p.productId === o.productId);
+    const seen = (xs: Offer[]) => xs.slice().sort((a, b) => a.price - b.price).slice(0, 3)
+      .map((o) => `${o.name} (${o.shopId}) ${gel(o.price)}${o.deliveryDate ? `, მიტანა ${o.deliveryDate}` : ''}`).join('; ');
     const lines = [
       ...list.map((p) => [describe(p), ['paid', 'paying', 'needs_confirmation'].includes(p.status) ? explain(p, offers) : ''].filter(Boolean).join('\n')),
-      ...[...missing].filter((q) => !list.some((p) => p.product.name.includes(q))).map((q) => `„${q}“: ვერ მოვძებნე.`),
+      ...[...found].filter(([q, xs]) => !xs.some(bought) && !list.some((p) => p.product.name.includes(q)))
+        .map(([q, xs]) => xs.length ? `„${q}“: ვიპოვე, მაგრამ არ ვიყიდე. ვნახე: ${seen(xs)}.` : `„${q}“: ვერ მოვძებნე.`),
     ];
-    if (list.length) return { reply: lines.join('\n'), purchases: list };
-    if (offers.length) {
-      const seen = offers.slice(0, 5)
-        .map((o) => `${o.name} (${o.shopId}) ${gel(o.price)}${o.deliveryDate ? `, მიტანა ${o.deliveryDate}` : ''}`);
-      return { reply: `არაფერი ვიყიდე: შესაფერისი ვარიანტი ვერ ავარჩიე. ვნახე: ${seen.join('; ')}.`, purchases: list };
-    }
-    return { reply: missing.size ? lines.join('\n') : modelText, purchases: list };
+    return { reply: lines.length ? lines.join('\n') : modelText, purchases: list };
   };
   const allowed = new Set(tools.map((t) => t.function.name));
 
@@ -116,7 +114,7 @@ export async function runTurn(options: {
         for (const o of data.products ?? []) {
           if (!offers.some((x) => x.shopId === o.shopId && x.productId === o.productId)) offers.push(o);
         }
-        if (name === 'search_products' && data.products?.length === 0) missing.add(args.q);
+        if (name === 'search_products') found.set(args.q, [...(found.get(args.q) ?? []), ...(data.products ?? [])]);
       } catch (e) {
         result = JSON.stringify({ error: String(e) });
       }

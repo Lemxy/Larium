@@ -51,6 +51,29 @@ test('если ничего не куплено после поиска, пок�
   assert.doesNotMatch(result.reply, /not found/);
 });
 
+test('найденный, но не заказанный товар не пропадает из ответа рядом с покупкой', async () => {
+  const replies = [
+    { tool_calls: [call('search_products', '{"q":"წიწიბურა"}'), call('search_products', '{"q":"წამალი"}'), call('search_products', '{"q":"ჩაი"}')] },
+    { tool_calls: [call('request_purchase', '{"shopId":"shop1","productId":"p1","quantity":1}')] },
+    { content: 'ok' },
+  ];
+  const results: Record<string, string> = {
+    'წიწიბურა': '{"products":[{"shopId":"shop1","productId":"p1","name":"წიწიბურა 1 კგ","category":"grocery","price":650,"inStock":true}]}',
+    'წამალი': '{"products":[{"shopId":"shop1","productId":"p2","name":"წნევის წამალი","category":"pharmacy_rx","price":1800,"inStock":true}]}',
+    'ჩაი': '{"products":[]}',
+  };
+  const result = await runTurn({
+    llm: async () => replies.shift()!,
+    callTool: async (name, args) => name === 'search_products' ? results[args.q]
+      : '{"purchaseId":"x","status":"paid","total":650,"shopId":"shop1","productId":"p1","product":{"name":"წიწიბურა 1 კგ"}}',
+    tools: [tool('search_products'), tool('request_purchase')], messages: [], turnId: 't',
+  });
+  assert.match(result.reply, /წიწიბურა 1 კგ: გადახდილია/);
+  assert.match(result.reply, /„წამალი“: ვიპოვე, მაგრამ არ ვიყიდე.*წნევის წამალი/);
+  assert.match(result.reply, /„ჩაი“: ვერ მოვძებნე/);
+  assert.doesNotMatch(result.reply, /„წიწიბურა“/);
+});
+
 test('календарь даёт даты по Тбилиси', () => {
   assert.match(calendar(new Date('2026-12-04T21:00:00Z')), /2026-12-05 Saturday.*2026-12-11 Friday/);
 });
