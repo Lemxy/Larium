@@ -1,10 +1,11 @@
 // Платёжный сервис: переводы через TBC BIS sandbox. Запуск: npm start (из папки payment).
 // Проверено на sandbox (payment/probe.ts): повторный transferExternalId он НЕ отклоняет,
 // поэтому от двойного списания защищает только наша база.
-import { randomUUID, timingSafeEqual } from 'node:crypto';
+import { createPrivateKey, randomUUID, timingSafeEqual } from 'node:crypto';
 import { createServer } from 'node:http';
 import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
+import { newSigningKey, publicJwk, signJws } from '../control/jws.ts';
 
 export type Status = 'success' | 'failed' | 'pending';
 export type Operation = 'payment' | 'refund';
@@ -90,24 +91,45 @@ export function tbcBank(base: string, clientId: string, clientSecret: string) {
 export function createPayments(
   dbPath: string,
   bank: Bank,
-  notify: (event: { purchaseId: string; operation: Operation; status: Status }) => Promise<void>,
+  notify: (event: { purchaseId: string; operation: Operation; status: Status; receipt: string | null }) => Promise<void>,
   declineAmount = 0, // имитация отказа банка: sandbox отказать не умеет
 ) {
   const db = new DatabaseSync(dbPath);
   db.exec(`CREATE TABLE IF NOT EXISTS transfers (
     purchaseId TEXT NOT NULL, operation TEXT NOT NULL, externalId TEXT NOT NULL, amount INTEGER NOT NULL,
     description TEXT NOT NULL, transferId INTEGER, status TEXT NOT NULL, notify INTEGER NOT NULL DEFAULT 0,
-    PRIMARY KEY (purchaseId, operation))`);
+    PRIMARY KEY (purchaseId, operation));
+    CREATE TABLE IF NOT EXISTS signing_key (id INTEGER PRIMARY KEY CHECK (id = 1), pem TEXT NOT NULL);`);
+  // shortcut: миграций нет; колонки квитанции добавляем к старой базе так, ошибка значит «уже есть».
+  for (const column of ['reference TEXT', 'receipt TEXT']) {
+    try { db.exec(`ALTER TABLE transfers ADD COLUMN ${column}`); } catch {}
+  }
+
+  // Ключ подписи квитанций создаётся один раз и живёт в базе payment; control знает только публичную часть.
+  let pem = (db.prepare('SELECT pem FROM signing_key WHERE id = 1').get() as any)?.pem;
+  if (!pem) {
+    pem = newSigningKey().export({ format: 'pem', type: 'pkcs8' }) as string;
+    db.prepare('INSERT INTO signing_key (id, pem) VALUES (1, ?)').run(pem);
+  }
+  const signingKey = createPrivateKey(pem);
+
+  // Квитанция AP2 (PaymentReceipt) подписывается один раз, когда исход платежа окончательный.
+  const receiptFor = (r: any) => signJws({
+    iss: 'larium-payment', iat: Math.floor(Date.now() / 1000), operation: r.operation, payment_id: r.purchaseId, reference: r.reference ?? '',
+    amount: { amount: r.amount, currency: 'GEL' },
+    ...(r.status === 'success' ? { status: 'Success', transfer_id: r.transferId } : { status: 'Error', error: 'payment_declined' }),
+  }, signingKey);
 
   const row = (purchaseId: string, operation: Operation): any =>
     db.prepare('SELECT * FROM transfers WHERE purchaseId = ? AND operation = ?').get(purchaseId, operation);
   const update = (r: any, values: { transferId?: number; status?: Status; notify?: number }) => {
     const next = { ...row(r.purchaseId, r.operation), ...values };
-    db.prepare('UPDATE transfers SET transferId = ?, status = ?, notify = ? WHERE purchaseId = ? AND operation = ?')
-      .run(next.transferId, next.status, next.notify, r.purchaseId, r.operation);
+    if (next.status !== 'pending' && !next.receipt) next.receipt = receiptFor(next);
+    db.prepare('UPDATE transfers SET transferId = ?, status = ?, notify = ?, receipt = ? WHERE purchaseId = ? AND operation = ?')
+      .run(next.transferId, next.status, next.notify, next.receipt ?? null, r.purchaseId, r.operation);
   };
 
-  async function start(purchaseId: string, operation: Operation, amount: number, description: string): Promise<Status> {
+  async function start(purchaseId: string, operation: Operation, amount: number, description: string, reference = ''): Promise<Status> {
     const existing = row(purchaseId, operation);
     if (existing) {
       if (existing.amount !== amount) throw new Error('amount_mismatch');
@@ -115,8 +137,8 @@ export function createPayments(
     }
     // Строка пишется ДО запроса в банк: повторный вызов никогда не отправит второй перевод.
     const externalId = randomUUID();
-    db.prepare('INSERT INTO transfers (purchaseId, operation, externalId, amount, description, status) VALUES (?, ?, ?, ?, ?, ?)')
-      .run(purchaseId, operation, externalId, amount, description, 'pending');
+    db.prepare('INSERT INTO transfers (purchaseId, operation, externalId, amount, description, status, reference) VALUES (?, ?, ?, ?, ?, ?, ?)')
+      .run(purchaseId, operation, externalId, amount, description, 'pending', reference);
     const r = row(purchaseId, operation);
     if (operation === 'payment' && amount === declineAmount) {
       update(r, { status: 'failed' });
@@ -150,7 +172,7 @@ export function createPayments(
           update(r, { transferId, status });
         }
         if (status === 'pending') continue;
-        await notify({ purchaseId: r.purchaseId, operation: r.operation, status });
+        await notify({ purchaseId: r.purchaseId, operation: r.operation, status, receipt: row(r.purchaseId, r.operation).receipt ?? null });
         update(r, { notify: 0 });
       } catch (e) {
         console.error('poll:', String(e));
@@ -159,11 +181,14 @@ export function createPayments(
   }
 
   return {
-    pay: (purchaseId: string, amount: number, description: string) => start(purchaseId, 'payment', amount, description),
+    pay: (purchaseId: string, amount: number, description: string, reference = '') =>
+      start(purchaseId, 'payment', amount, description, reference),
+    receipt: (purchaseId: string, operation: Operation = 'payment'): string | null => row(purchaseId, operation)?.receipt ?? null,
+    publicKey: publicJwk(signingKey),
     refund: async (purchaseId: string): Promise<Status> => {
       const paid = row(purchaseId, 'payment');
       if (paid?.status !== 'success') throw new Error('nothing_to_refund');
-      return start(purchaseId, 'refund', paid.amount, `Refund: ${paid.description}`);
+      return start(purchaseId, 'refund', paid.amount, `Refund: ${paid.description}`, paid.reference ?? '');
     },
     get: (purchaseId: string) => ({ payment: row(purchaseId, 'payment') ?? null, refund: row(purchaseId, 'refund') ?? null }),
     poll,
@@ -183,9 +208,12 @@ export function createApp(payments: ReturnType<typeof createPayments>, balance: 
       if (given.length !== expected.length || !timingSafeEqual(given, expected)) return void fail(401, 'unauthorized');
       const [, a, id, action] = (req.url ?? '').split('/');
       if (req.method === 'GET' && req.url === '/balance') return void send(200, await balance());
+      if (req.method === 'GET' && req.url === '/jwks') return void send(200, { keys: [payments.publicKey] });
       if (a !== 'payments') return void fail(404, 'not_found');
       if (req.method === 'GET' && id && !action) return void send(200, payments.get(id));
-      if (req.method === 'POST' && id && action === 'refund') return void send(200, { status: await payments.refund(id) });
+      if (req.method === 'POST' && id && action === 'refund') {
+        return void send(200, { status: await payments.refund(id), receipt: payments.receipt(id, 'refund') });
+      }
       if (req.method === 'POST' && !id) {
         let text = '';
         for await (const chunk of req.setEncoding('utf8')) {
@@ -194,12 +222,14 @@ export function createApp(payments: ReturnType<typeof createPayments>, balance: 
         }
         let body: any;
         try { body = JSON.parse(text); } catch { return void fail(400, 'bad_json'); }
-        const { purchaseId, amount, description } = body ?? {};
+        const { purchaseId, amount, description, reference } = body ?? {};
         if (typeof purchaseId !== 'string' || !/^[A-Za-z0-9-]{1,64}$/.test(purchaseId)
-          || !Number.isSafeInteger(amount) || amount <= 0 || typeof description !== 'string' || !description) {
+          || !Number.isSafeInteger(amount) || amount <= 0 || typeof description !== 'string' || !description
+          || typeof reference !== 'string' || !/^[A-Za-z0-9_-]{1,100}$/.test(reference)) {
           return void fail(400, 'bad_request');
         }
-        return void send(200, { status: await payments.pay(purchaseId, amount, description) });
+        const status = await payments.pay(purchaseId, amount, description, reference);
+        return void send(200, { status, receipt: payments.receipt(purchaseId) });
       }
       fail(404, 'not_found');
     } catch (e: any) {

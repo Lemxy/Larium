@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { verifyJws } from '../control/jws.ts';
 import { createPayments, type Bank, type Status } from './payment.ts';
 
 function setup(over: Partial<Bank> = {}, declineAmount = 0) {
@@ -44,4 +45,25 @@ test('обрыв связи: pending, затем поиск по externalId и �
   await payments.poll();
   await payments.poll();
   assert.deepEqual(events.map((e) => [e.operation, e.status]), [['payment', 'success']]);
+});
+
+test('квитанция подписана ключом payment: успех и отказ, с reference закрытого мандата', async () => {
+  const { payments } = setup({}, 1313);
+  await payments.pay('p1', 650, 'x', 'ref-1');
+  await payments.pay('p2', 1313, 'x', 'ref-2');
+  const ok = verifyJws(payments.receipt('p1'), payments.publicKey);
+  assert.deepEqual([ok.status, ok.payment_id, ok.reference, ok.amount.amount], ['Success', 'p1', 'ref-1', 650]);
+  assert.equal(verifyJws(payments.receipt('p2'), payments.publicKey).status, 'Error');
+  await payments.refund('p1');
+  const back = verifyJws(payments.receipt('p1', 'refund'), payments.publicKey);
+  assert.deepEqual([back.operation, back.status, back.reference], ['refund', 'Success', 'ref-1']);
+});
+
+test('callback после обрыва связи несёт подписанную квитанцию', async () => {
+  const events: any[] = [];
+  const bank: Bank = { transfer: async () => { throw new Error('timeout'); }, find: async () => 7, status: async () => 'success' };
+  const payments = createPayments(':memory:', bank, async (e) => { events.push(e); });
+  await payments.pay('p1', 650, 'x', 'ref');
+  await payments.poll();
+  assert.equal(verifyJws(events[0].receipt, payments.publicKey).transfer_id, 7);
 });
