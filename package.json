@@ -1,0 +1,10 @@
+{
+  "name": "larium",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "start": "node run.ts",
+    "e2e": "node agent/e2e.ts",
+    "test": "node --test env.test.ts control/control.test.ts payment/payment.test.ts agent/loop.test.ts"
+  }
+}
