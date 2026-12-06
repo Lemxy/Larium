@@ -199,8 +199,12 @@ function renderDisputes(list) {
     const note = el('p', p.dispute.note, 'stamp-why');
     const file = el('details', undefined, 'dossier');
     file.append(el('summary', 'საქმის მასალები'));
+    // Грузим один раз: ответ Gemini идёт секунды, повторное раскрытие за это время не должно дублировать досье.
+    let loading = false;
     file.addEventListener('toggle', () => {
-      if (file.open && file.children.length === 1) fillDossier(file, p).catch(() => file.append(el('p', 'ვერ ჩაიტვირთა', 'error')));
+      if (!file.open || loading || file.children.length > 1) return;
+      loading = true;
+      fillDossier(file, p).catch(() => file.append(el('p', 'ვერ ჩაიტვირთა', 'error')));
     });
     const yes = el('button', 'მაღაზიას გაგზავნა', 'btn-confirm');
     const no = el('button', 'არ გავაგზავნი', 'btn-reject');

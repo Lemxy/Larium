@@ -32,7 +32,17 @@ const SCHEMA = {
   required: ['matches', 'damage', 'screen', 'summary'],
 };
 
+// Бесплатный Gemini бывает перегружен (429, 500, 503): пробуем ещё два раза с паузой.
 export async function inspectPhoto(o: { key: string; model: string; photo: string; product: string; kind: string; note: string }) {
+  for (let attempt = 1; ; attempt++) {
+    try { return await inspectOnce(o); } catch (e) {
+      if (attempt >= 3 || !/gemini (429|500|503)/.test(String(e))) throw e;
+      await new Promise((r) => setTimeout(r, 2000 * attempt));
+    }
+  }
+}
+
+async function inspectOnce(o: { key: string; model: string; photo: string; product: string; kind: string; note: string }) {
   const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(o.model)}:generateContent`, {
     method: 'POST',
     headers: { 'content-type': 'application/json', 'x-goog-api-key': o.key },
