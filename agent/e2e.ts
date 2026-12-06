@@ -132,15 +132,15 @@ try {
   await ask('s7', 'რა ხდება ჩემს შეკვეთაზე?');
   check('статус прошлой покупки назван', /სარეცხი.*გადახდილია/.test(await lastReply('s7')));
 
-  // Спор после доставки: мама жалуется, ребёнок одобряет возврат, деньги идут обратно через TBC sandbox.
+  // Спор после доставки: мама жалуется, ребёнок подписывает претензию, магазин принимает, деньги идут обратно через TBC sandbox.
   const powder = named(await purchases(), 'სარეცხი').find((p) => p.status === 'paid');
   if (powder) {
-    await api('POST', `${CONTROL}/purchases/${powder.purchaseId}/dispute`, owner, { kind: 'damaged', note: 'e2e' });
-    await api('POST', `${CONTROL}/purchases/${powder.purchaseId}/refund`, owner, { approval: signJws(refundApproval(powder), child) });
+    await api('POST', `${CONTROL}/purchases/${powder.purchaseId}/dispute`, owner, { kind: 'not_delivered', note: 'e2e' });
+    await api('POST', `${CONTROL}/purchases/${powder.purchaseId}/claim`, owner, { approval: signJws(refundApproval(powder), child) });
     await sleep(3000);
   }
   const back = powder && await api('GET', `${CONTROL}/purchases/${powder.purchaseId}`, owner);
-  check('жалоба: возврат по подписи ребёнка с квитанцией', back?.status === 'refunded' && back.refundReceipt?.operation === 'refund', back?.status);
+  check('жалоба: магазин принял претензию ребёнка, возврат с квитанцией', back?.status === 'refunded' && back.refundReceipt?.operation === 'refund', back?.status);
 
   console.log('\nПОКУПКИ:');
   for (const p of await purchases()) console.log(`  ${p.product.name}: ${p.status} ${p.reasonCode ?? ''} ${p.total}`);

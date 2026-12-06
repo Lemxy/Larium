@@ -9,7 +9,15 @@ const el = (tag, cls, text) => {
 const STATUS = { paid: 'გადახდილია', refunding: 'თანხა ბრუნდება', refunded: 'თანხა დაბრუნდა' };
 // Этапы доставки в порядке shops/server.ts (STAGES).
 const STAGES = [['ordered', 'შეკვეთილია'], ['collected', 'შეგროვდა'], ['packed', 'შეიფუთა'], ['shipped', 'გზაშია'], ['delivered', 'მიტანილია']];
-const CASE = { open: 'საჩივარი გადამხდელთანაა', approved: 'საჩივარი დადასტურდა', declined: 'გადამხდელმა საჩივარი უარყო' };
+const CASE = {
+  open: 'საჩივარი გადამხდელთანაა', sent: 'საჩივარი მაღაზიაშია', approved: 'მაღაზიამ საჩივარი მიიღო',
+  declined: 'გადამხდელმა საჩივარი არ გაგზავნა', shop_rejected: 'მაღაზიამ საჩივარი უარყო',
+};
+// Почему магазин отказал: код причины из его подписанного решения.
+const SHOP_REASON = {
+  no_photo: 'ფოტო არ არის', photo_from_screen: 'ფოტო ეკრანიდან ან ინტერნეტიდანაა',
+  photo_not_matching: 'ფოტოზე შეკვეთილი ნივთი არ ჩანს', no_damage_visible: 'ფოტოზე დაზიანება არ ჩანს',
+};
 const list = document.getElementById('orders');
 let shown = '';
 
@@ -85,7 +93,8 @@ function row(order) {
   const li = el('li', order.purchaseId === focusId ? 'order-item focus' : 'order-item');
   li.id = `order-${order.purchaseId}`;
   const name = order.quantity > 1 ? `${order.name} × ${order.quantity}` : order.name;
-  li.append(el('b', '', name), el('span', 'order-status', order.dispute === 'open' || order.dispute === 'declined' ? CASE[order.dispute] : STATUS[order.status]));
+  const reason = order.dispute === 'shop_rejected' && SHOP_REASON[order.shopReason] ? `: ${SHOP_REASON[order.shopReason]}` : '';
+  li.append(el('b', '', name), el('span', 'order-status', CASE[order.dispute] && order.dispute !== 'approved' ? CASE[order.dispute] + reason : STATUS[order.status]));
   if (order.status === 'paid' && order.stage) li.append(track(order.stage));
   if (order.status !== 'paid' || order.dispute) return li;
   const actions = el('div', 'order-actions');
@@ -104,7 +113,8 @@ function row(order) {
 
 // Сводка заказа: самый отстающий этап среди товаров в пути, иначе общий статус.
 function summary(items) {
-  if (items.some((i) => i.dispute === 'open')) return CASE.open;
+  const busy = items.find((i) => i.dispute === 'open' || i.dispute === 'sent');
+  if (busy) return CASE[busy.dispute];
   const stages = items.filter((i) => i.status === 'paid' && i.stage).map((i) => STAGES.findIndex(([key]) => key === i.stage));
   if (stages.length) return STAGES[Math.min(...stages)][1];
   return items.every((i) => i.status === 'refunded') ? STATUS.refunded : STATUS[items[0].status];

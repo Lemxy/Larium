@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import type { AddressInfo } from 'node:net';
 import { test } from 'node:test';
 import { verifyJws } from '../control/jws.ts';
-import { createShops } from './server.ts';
+import { claimDecision, createShops } from './server.ts';
 
 const catalog = JSON.parse(readFileSync(new URL('catalog.json', import.meta.url), 'utf8'));
 
@@ -60,3 +60,26 @@ test('этапы заказа идут по порядку и останавли
   assert.deepEqual(await stage('t1'), { orderId: 'o-t1', stage: 'delivered' });
   assert.equal((await fetch(`${url}/orders/nope`)).status, 404);
 }, 50));
+
+test('претензия: магазин подписывает решение, повтор получает то же, на чужой заказ 404', () => withShops(async (url) => {
+  const { keys } = await (await fetch(`${url}/jwks`)).json();
+  await post(`${url}/orders`, { purchaseId: 'c1', shopId: 'shop2', productId: 'q1', quantity: 1 });
+  const evidence = { photo: true, inspection: { matches: 'yes', damage: 'yes', screen: false } };
+  const first = await (await post(`${url}/claims`, { purchaseId: 'c1', kind: 'damaged', evidence })).json();
+  const d = verifyJws(first.decision_jwt, keys[0]);
+  assert.deepEqual([d.iss, d.purchase_id, d.decision, d.reason], ['shop2', 'c1', 'accepted', 'damage_confirmed']);
+  const again = await (await post(`${url}/claims`, { purchaseId: 'c1', kind: 'damaged', evidence: { photo: false } })).json();
+  assert.equal(again.decision_jwt, first.decision_jwt);
+  assert.equal((await post(`${url}/claims`, { purchaseId: 'nope', kind: 'damaged', evidence })).status, 404);
+  assert.equal((await post(`${url}/claims`, { purchaseId: 'c1', kind: 'lost' })).status, 400);
+}));
+
+test('правило магазина: повреждение принимает только по фото, где виден товар и порча', () => {
+  const x = (matches: string, damage: string, screen = false) => ({ photo: true, inspection: { matches, damage, screen } });
+  assert.equal(claimDecision('not_delivered', { photo: false, inspection: null }).decision, 'accepted');
+  assert.equal(claimDecision('damaged', { photo: false, inspection: null }).reason, 'no_photo');
+  assert.equal(claimDecision('damaged', { photo: true, inspection: null }).decision, 'accepted');
+  assert.equal(claimDecision('damaged', x('yes', 'yes', true)).reason, 'photo_from_screen');
+  assert.equal(claimDecision('damaged', x('no', 'yes')).reason, 'photo_not_matching');
+  assert.equal(claimDecision('damaged', x('yes', 'unclear')).reason, 'no_damage_visible');
+});

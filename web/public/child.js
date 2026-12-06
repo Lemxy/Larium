@@ -16,7 +16,9 @@ const REASON = {
   checkout_expired: 'მაღაზიის ფასის ვადა გავიდა',
 };
 const EVENT = {
-  dispute_opened: 'საჩივარი გაიხსნა', dispute_declined: 'საჩივარი უარყოფილია', dispute_closed: 'საჩივარი დაიხურა: თანხა ბრუნდება',
+  dispute_opened: 'საჩივარი გაიხსნა', dispute_declined: 'საჩივარი არ გაიგზავნა', dispute_closed: 'საჩივარი დაიხურა: თანხა ბრუნდება',
+  dispute_sent: 'საჩივარი მაღაზიას გაეგზავნა', dispute_accepted: 'მაღაზიამ საჩივარი მიიღო', dispute_rejected: 'მაღაზიამ საჩივარი უარყო',
+  dispute_error: 'მაღაზიამ საჩივარს არ უპასუხა',
   mandate_changed: 'მანდატი შეიცვალა', payment_blocked: 'გადახდა დაიბლოკა', paying: 'გადახდა გაიგზავნა',
   paid: 'გადახდილია', needs_confirmation: 'ელოდება დადასტურებას', rejected: 'უარყოფილია', failed: 'ბანკმა უარყო',
   refunding: 'თანხა ბრუნდება', refunded: 'თანხა დაბრუნდა', payment_unknown: 'ბანკის პასუხი უცნობია',
@@ -24,7 +26,7 @@ const EVENT = {
   owner_key_registered: 'მოწყობილობა დარეგისტრირდა', receipt_invalid: 'ქვითრის ხელმოწერა არასწორია',
   topup_requested: 'ბალანსის შევსების მოთხოვნა', topup_credited: 'ბალანსი შეივსო', topup_rejected: 'შევსების ტრანზაქცია არ დადასტურდა',
 };
-const ALERT = new Set(['dispute_opened', 'payment_blocked', 'rejected', 'failed', 'refund_failed', 'refund_error', 'needs_confirmation', 'receipt_invalid', 'topup_requested', 'topup_rejected']);
+const ALERT = new Set(['dispute_opened', 'dispute_rejected', 'payment_blocked', 'rejected', 'failed', 'refund_failed', 'refund_error', 'needs_confirmation', 'receipt_invalid', 'topup_requested', 'topup_rejected']);
 
 const el = (tag, text, className) => {
   const e = document.createElement(tag);
@@ -146,9 +148,24 @@ function report(p) {
 const KIND = { not_delivered: 'არ მიუტანეს', damaged: 'დაზიანებული მივიდა' };
 const refundOf = (p) => ({ vct: 'ge.larium.refund.1', purchase_id: p.purchaseId, amount: { amount: p.total, currency: 'GEL' }, iat: now() });
 
+// Заключение Gemini по фото: подписи пишет код, от модели только ответы да/нет и короткое описание.
+const ANSWER = { yes: 'კი', no: 'არა', unclear: 'გაურკვეველია' };
+function inspectionBox(x) {
+  const box = el('div', undefined, 'inspect');
+  box.append(el('p', 'ფოტოს შემოწმება, Gemini', 'inspect-head'));
+  const list = el('dl');
+  for (const [label, value] of [['შეკვეთილი ნივთი ჩანს', x.matches], ['დაზიანება ჩანს', x.damage]]) {
+    list.append(el('dt', label), el('dd', ANSWER[value], value === 'no' ? 'inspect-no' : undefined));
+  }
+  box.append(list);
+  if (x.screen) box.append(el('p', 'ფოტო ეკრანიდან ან ინტერნეტიდან ჩანს.', 'inspect-flag'));
+  box.append(el('p', x.summary), el('p', 'ამ შედეგს საჩივართან ერთად მაღაზიაც მიიღებს. თანხის დაბრუნებას მაღაზია წყვეტს.', 'note'));
+  return box;
+}
+
 // Досье грузится один раз при открытии: заказ, жалоба с фото, квитанция и записи журнала.
 async function fillDossier(box, p) {
-  const { dispute, events } = await api(`/purchases/${p.purchaseId}/dossier`);
+  const { dispute, events, inspection } = await api(`/purchases/${p.purchaseId}/dossier`);
   const parts = [
     el('p', `${p.product.shopName ?? p.shopId}. ${p.product.name} × ${p.quantity}. ${gel(p.total)} ₾`),
     el('p', p.paymentReceipt ? 'გადახდის ქვითარი ხელმოწერილია' : 'გადახდის ქვითარი არ არის'),
@@ -159,6 +176,9 @@ async function fillDossier(box, p) {
     img.alt = 'მყიდველის ფოტო';
     parts.push(img);
   }
+  if (dispute.photoReusedIn?.length) parts.push(el('p', 'ეს ფოტო უკვე იყო სხვა საჩივარში.', 'inspect-flag'));
+  if (inspection) parts.push(inspectionBox(inspection));
+  else if (dispute.photo) parts.push(el('p', 'ფოტო ავტომატურად ვერ შემოწმდა.', 'note'));
   const history = el('ul');
   history.append(...events.map((e) => el('li', `${new Date(e.at).toLocaleString('ka-GE')} ${EVENT[e.type] ?? e.type}`)));
   parts.push(history);
@@ -182,23 +202,24 @@ function renderDisputes(list) {
     file.addEventListener('toggle', () => {
       if (file.open && file.children.length === 1) fillDossier(file, p).catch(() => file.append(el('p', 'ვერ ჩაიტვირთა', 'error')));
     });
-    const yes = el('button', 'თანხის დაბრუნება', 'btn-confirm');
-    const no = el('button', 'უარი', 'btn-reject');
+    const yes = el('button', 'მაღაზიას გაგზავნა', 'btn-confirm');
+    const no = el('button', 'არ გავაგზავნი', 'btn-reject');
     yes.type = no.type = 'button';
     const message = el('p', undefined, 'error');
     const act = (path, body) => async () => {
       yes.disabled = no.disabled = true;
       try { await api(`/purchases/${p.purchaseId}/${path}`, 'POST', await body()); } catch {
-        message.textContent = 'ვერ შესრულდა. დაბრუნებას მხოლოდ თქვენი მოწყობილობა ადასტურებს.';
+        message.textContent = 'ვერ გაიგზავნა. სცადეთ ხელახლა: საჩივარს მხოლოდ თქვენი მოწყობილობა აწერს ხელს.';
         yes.disabled = no.disabled = false;
       }
       refresh();
     };
-    yes.addEventListener('click', act('refund', async () => ({ approval: await signJws(refundOf(p)) })));
+    yes.addEventListener('click', act('claim', async () => ({ approval: await signJws(refundOf(p)) })));
     no.addEventListener('click', act('dispute-decline', async () => ({})));
     const actions = el('div', undefined, 'stamp-actions');
     actions.append(yes, no);
-    li.append(head, why, note, file, actions, message);
+    const who = el('p', 'თქვენი ხელმოწერით საჩივარი მაღაზიაში წავა. თანხის დაბრუნებას მაღაზია წყვეტს.', 'note');
+    li.append(head, why, note, file, who, actions, message);
     return li;
   }));
 }

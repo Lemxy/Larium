@@ -11,9 +11,11 @@ const listen = async (server: Server) => {
 
 // Поддельные agent и control: запоминают, что к ним пришло.
 async function setup() {
-  const seen: { url: string; method: string; auth?: string }[] = [];
-  const upstream = createServer((req, res) => {
-    seen.push({ url: req.url!, method: req.method!, auth: req.headers.authorization });
+  const seen: { url: string; method: string; auth?: string; body?: string }[] = [];
+  const upstream = createServer(async (req, res) => {
+    let text = '';
+    for await (const chunk of req) text += chunk;
+    seen.push({ url: req.url!, method: req.method!, auth: req.headers.authorization, body: text });
     const body = req.url === '/mandate'
       ? { budget: 30000, spent: 5000, categories: ['grocery'], validUntil: '2026-12-31', signature: 'jws', ownerKey: {} }
       : req.url === '/topups'
@@ -133,6 +135,16 @@ test('витрина мамы: каталог и только лимиты из 
   } finally { close(); }
 });
 
+test('претензию ребёнка сайт отправляет в control с подписью и заключением о фото', async () => {
+  const { seen, call, json, family, close } = await setup();
+  try {
+    const { child } = await family();
+    assert.equal((await call('/api/purchases/p-1/claim', json('POST', { approval: 'jws', extra: 1 }, child))).status, 200);
+    const sent = seen.find((s) => s.url === '/purchases/p-1/claim')!;
+    assert.deepEqual([sent.auth, JSON.parse(sent.body!)], ['Bearer owner-secret', { approval: 'jws', evidence: { inspection: null } }]);
+  } finally { close(); }
+});
+
 test('жалобу открывает мама, но досье и возврат только ребёнку; заказы без сумм', async () => {
   const { seen, call, json, family, close } = await setup();
   try {
@@ -141,7 +153,7 @@ test('жалобу открывает мама, но досье и возвра�
     const res = await call('/api/orders/p-1/problem', json('POST', { kind: 'damaged' }, parent));
     assert.deepEqual(await res.json(), { ok: true });
     assert.equal((await call('/api/purchases/p-1/dossier', { headers: { cookie: parent } })).status, 401);
-    assert.equal((await call('/api/purchases/p-1/refund', json('POST', {}, parent))).status, 401);
+    assert.equal((await call('/api/purchases/p-1/claim', json('POST', {}, parent))).status, 401);
     assert.deepEqual(seen.map((s) => [s.method, s.url]), [['POST', '/purchases/p-1/dispute']]);
     assert.deepEqual(await (await call('/api/orders', { headers: { cookie: parent } })).json(), { orders: [
       { number: 5, items: [

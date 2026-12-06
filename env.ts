@@ -7,7 +7,7 @@ export const SECRETS: Record<string, string[]> = {
   control: ['OWNER_TOKEN', 'AGENT_TOKEN', 'SHOP_TOKEN', 'INTERNAL_TOKEN'],
   payment: ['TBC_CLIENT_ID', 'TBC_CLIENT_SECRET', 'INTERNAL_TOKEN'],
   agent: ['DEEPSEEK_API_KEY', 'AGENT_TOKEN', 'AGENT_KEY_FILE'], // путь к ключу тоже режется фильтром по слову KEY
-  web: ['OWNER_TOKEN'],
+  web: ['OWNER_TOKEN', 'GEMINI_API_KEY'], // Gemini смотрит только фото жалоб
 };
 const SECRET = /TOKEN|KEY|SECRET|CLIENT_ID|PASSWORD/i;
 

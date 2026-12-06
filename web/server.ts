@@ -7,8 +7,9 @@ import { extname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import qrcode from 'qrcode-generator';
 import { openAccounts, type Role } from './accounts.ts';
+import { inspectPhoto, type Inspection } from './inspect.ts';
 
-type Options = { agentUrl: string; controlUrl: string; shopsUrl: string; ownerToken: string; dbPath: string };
+type Options = { agentUrl: string; controlUrl: string; shopsUrl: string; ownerToken: string; dbPath: string; gemini?: { key: string; model: string } };
 
 const TYPES: Record<string, string> = {
   '.html': 'text/html; charset=utf-8', '.css': 'text/css; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.svg': 'image/svg+xml',
@@ -46,7 +47,7 @@ async function readBody(req: IncomingMessage, limit = 10_000): Promise<string> {
   return text;
 }
 
-export function createWeb({ agentUrl, controlUrl, shopsUrl, ownerToken, dbPath }: Options) {
+export function createWeb({ agentUrl, controlUrl, shopsUrl, ownerToken, dbPath, gemini }: Options) {
   if (!ownerToken) throw new Error('Нужен OWNER_TOKEN');
   const accounts = openAccounts(dbPath);
   // shortcut: сессии в памяти, после перезапуска войти заново
@@ -65,6 +66,17 @@ export function createWeb({ agentUrl, controlUrl, shopsUrl, ownerToken, dbPath }
   };
   // shortcut: задержка замедляет перебор, но не параллельные запросы; перед выходом в интернет нужен лимит по IP.
   const slowDown = () => new Promise((r) => setTimeout(r, 500));
+  // Заключение Gemini по фото жалобы. shortcut: кэш в памяти, после перезапуска фото проверяется заново.
+  const inspections = new Map<string, Promise<Inspection | null>>();
+  const inspect = (purchaseId: string, file: any): Promise<Inspection | null> => {
+    if (!gemini?.key || !file?.dispute?.photo) return Promise.resolve(null);
+    if (!inspections.has(purchaseId)) {
+      inspections.set(purchaseId, inspectPhoto({
+        ...gemini, photo: file.dispute.photo, product: file.purchase.product.name, kind: file.dispute.kind, note: file.dispute.note,
+      }).catch((e) => { inspections.delete(purchaseId); console.error(e); return null; })); // ошибку не кэшируем: следующий показ спросит снова
+    }
+    return inspections.get(purchaseId)!;
+  };
 
   const server = createServer(async (req, res) => {
     const send = (status: number, body: string | Buffer, type = 'application/json; charset=utf-8', headers: Record<string, string> = {}) =>
@@ -166,6 +178,7 @@ export function createWeb({ agentUrl, controlUrl, shopsUrl, ownerToken, dbPath }
           number: items[0].orderNo ?? null,
           items: await Promise.all(items.map(async (p: any) => ({
             purchaseId: p.purchaseId, name: p.product.name, quantity: p.quantity, status: p.status, dispute: p.dispute?.status ?? null, stage: await stageOf(p),
+            ...(p.dispute?.shopReason && { shopReason: p.dispute.shopReason }),
           }))),
         })));
         return void json(200, { orders });
@@ -177,6 +190,8 @@ export function createWeb({ agentUrl, controlUrl, shopsUrl, ownerToken, dbPath }
           method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${ownerToken}` },
           body: await readBody(req, 300_000), signal: AbortSignal.timeout(10_000), redirect: 'error',
         });
+        // Фото проверяем сразу, чтобы к открытию досье у плательщика заключение уже было.
+        if (r.ok && gemini) fromControl(`/purchases/${problem[1]}/dossier`).then((file) => inspect(problem[1], file)).catch(() => {});
         return void json(r.status, r.ok ? { ok: true } : await r.json()); // саму покупку маме не отдаём
       }
 
@@ -187,7 +202,10 @@ export function createWeb({ agentUrl, controlUrl, shopsUrl, ownerToken, dbPath }
         return void await forward(`${controlUrl}${path.slice(4)}${url.search}`, 'GET', undefined, ownerToken);
       }
       const dossier = path.match(/^\/api\/purchases\/([A-Za-z0-9_-]{1,64})\/dossier$/);
-      if (req.method === 'GET' && dossier) return void await forward(`${controlUrl}/purchases/${dossier[1]}/dossier`, 'GET', undefined, ownerToken);
+      if (req.method === 'GET' && dossier) {
+        const file = await fromControl(`/purchases/${dossier[1]}/dossier`);
+        return void json(200, { ...file, inspection: await inspect(dossier[1], file) });
+      }
       if (req.method === 'GET' && path === '/api/balance') return void await forward(`${controlUrl}/balance`, 'GET', undefined, ownerToken);
       // Запросы агента на пополнение: QR рисует сервер, страница получает готовую картинку.
       if (req.method === 'GET' && path === '/api/topups') {
@@ -198,7 +216,15 @@ export function createWeb({ agentUrl, controlUrl, shopsUrl, ownerToken, dbPath }
         return void json(200, { topups });
       }
       if (req.method === 'PUT' && path === '/api/mandate') return void await forward(`${controlUrl}/mandate`, 'PUT', await readBody(req), ownerToken);
-      const decide = path.match(/^\/api\/purchases\/([^/]+)\/(confirm|reject|refund|dispute-decline)$/);
+      // К претензии сайт прикладывает заключение о фото: по нему решает магазин. Подпись ребёнка идёт как есть.
+      const claim = path.match(/^\/api\/purchases\/([A-Za-z0-9_-]{1,64})\/claim$/);
+      if (req.method === 'POST' && claim) {
+        let approval: unknown = null;
+        try { approval = JSON.parse(await readBody(req)).approval; } catch {}
+        const inspection = gemini ? await inspect(claim[1], await fromControl(`/purchases/${claim[1]}/dossier`)) : null;
+        return void await forward(`${controlUrl}/purchases/${claim[1]}/claim`, 'POST', JSON.stringify({ approval, evidence: { inspection } }), ownerToken);
+      }
+      const decide = path.match(/^\/api\/purchases\/([^/]+)\/(confirm|reject|dispute-decline)$/);
       if (req.method === 'POST' && decide && ID.test(decide[1])) {
         return void await forward(`${controlUrl}/purchases/${decide[1]}/${decide[2]}`, 'POST', await readBody(req), ownerToken);
       }
@@ -217,5 +243,6 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   createWeb({
     agentUrl: env.AGENT_URL ?? 'http://localhost:4002', controlUrl: env.CONTROL_URL ?? 'http://localhost:4003', shopsUrl: env.SHOPS_URL ?? 'http://localhost:4001',
     ownerToken: env.OWNER_TOKEN ?? '', dbPath: env.WEB_DB ?? fileURLToPath(new URL('web.db', import.meta.url)),
+    gemini: env.GEMINI_API_KEY ? { key: env.GEMINI_API_KEY, model: env.GEMINI_MODEL || 'gemini-flash-latest' } : undefined,
   }).listen(Number(env.WEB_PORT) || 3000, env.WEB_HOST ?? '127.0.0.1', () => console.log('web: http://localhost:3000'));
 }

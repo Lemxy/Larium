@@ -39,6 +39,7 @@ export function httpDeps(shopsUrl: string, paymentUrl: string, internalToken: st
     wallet: (path, body) => call(`${paymentUrl}${path}`, internalToken, body),
     // Ключ магазинов не кешируем: мок-магазин создаёт новый при каждом запуске.
     shopKey: async () => asPublicJwk((await call(`${shopsUrl}/jwks`))?.keys?.[0]),
+    claim: ({ purchaseId, kind, note, approval, evidence }) => call(`${shopsUrl}/claims`, undefined, { purchaseId, kind, note, approval, evidence }),
   };
 }
 
@@ -99,7 +100,7 @@ export function createApp(control: ReturnType<typeof createControl>, tokens: Tok
         if (req.method === 'POST' && c === 'reject') { allow('owner'); return void send(200, control.reject(b)); }
         if (req.method === 'POST' && c === 'dispute') { allow('owner'); return void send(200, control.openDispute(b, await readJson(req, 300_000))); }
         if (req.method === 'GET' && c === 'dossier') { allow('owner'); return void send(200, control.dossier(b)); }
-        if (req.method === 'POST' && c === 'refund') { allow('owner'); return void send(200, await control.refundDispute(b, await readJson(req))); }
+        if (req.method === 'POST' && c === 'claim') { allow('owner'); return void send(200, await control.claimDispute(b, await readJson(req))); }
         if (req.method === 'POST' && c === 'dispute-decline') { allow('owner'); return void send(200, control.declineDispute(b)); }
       }
       throw new ApiError(404, 'not_found', 'Нет такого адреса');

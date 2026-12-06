@@ -14,7 +14,8 @@ export type Deps = {
   pay(payment: { purchaseId: string; amount: number; description: string; reference: string }): Promise<{ status: PayStatus; receipt?: string | null }>;
   refund(purchaseId: string): Promise<{ status: PayStatus; receipt?: string | null }>;
   paymentKey(): Promise<PublicJwk | null>; // публичный ключ payment для проверки квитанций
-  shopKey(): Promise<PublicJwk | null>; // публичный ключ магазинов для проверки checkout_jwt
+  shopKey(): Promise<PublicJwk | null>; // публичный ключ магазинов для проверки checkout_jwt и решений по претензиям
+  claim(c: { purchaseId: string; kind: string; note: string; approval: string; evidence: unknown }): Promise<{ decision_jwt?: string }>;
   wallet(path: string, body?: unknown): Promise<any>; // баланс и пополнения Solana в payment (/balance, /topups...)
 };
 
@@ -54,6 +55,7 @@ export function createControl(dbPath: string, deps: Deps) {
       createdAt TEXT NOT NULL, approval TEXT);
   `);
   // shortcut: миграций нет; колонки подписей добавляем к старой базе так, ошибка значит «уже есть».
+  try { db.exec('ALTER TABLE disputes ADD COLUMN shopDecision TEXT'); } catch {}
   for (const column of ['receipt TEXT', 'confirmation TEXT', 'checkout TEXT', 'paymentMandateJws TEXT', 'refundReceipt TEXT', 'checks TEXT', 'orderRef TEXT', 'orderNo INTEGER']) {
     try { db.exec(`ALTER TABLE purchases ADD COLUMN ${column}`); } catch {}
   }
@@ -65,7 +67,10 @@ export function createControl(dbPath: string, deps: Deps) {
   const row = (purchaseId: string): any => db.prepare('SELECT * FROM purchases WHERE purchaseId = ?').get(purchaseId);
   const disputeRow = (purchaseId: string): any => db.prepare('SELECT * FROM disputes WHERE purchaseId = ?').get(purchaseId);
   // В списке покупок фото не отдаём: он большой и опрашивается каждые пару секунд, фото только в досье.
-  const summary = (d: any) => d ? { kind: d.kind, note: d.note, status: d.status, createdAt: d.createdAt, hasPhoto: !!d.photo } : null;
+  const summary = (d: any) => d ? {
+    kind: d.kind, note: d.note, status: d.status, createdAt: d.createdAt, hasPhoto: !!d.photo,
+    shopReason: d.shopDecision ? (decoded(d.shopDecision) as any)?.reason ?? null : null,
+  } : null;
   const view = (r: any) => ({
     dispute: summary(disputeRow(r.purchaseId)),
     purchaseId: r.purchaseId, orderRef: r.orderRef ?? null, orderNo: r.orderNo ?? null, status: r.status, total: r.total, reasonCode: r.reasonCode, shopId: r.shopId,
@@ -323,7 +328,12 @@ export function createControl(dbPath: string, deps: Deps) {
     const purchase = get(purchaseId);
     const d = disputeRow(purchaseId);
     return {
-      purchase, dispute: d ? { ...summary(d), photo: d.photo, approval: d.approval } : null,
+      purchase,
+      dispute: d ? {
+        ...summary(d), photo: d.photo, approval: d.approval,
+        // Тот же файл фото в другой жалобе: признак, что снимок не с этой доставки. Сравниваем байты, не похожесть.
+        photoReusedIn: d.photo ? db.prepare('SELECT purchaseId FROM disputes WHERE photo = ? AND purchaseId != ?').all(d.photo, purchaseId).map((x: any) => x.purchaseId) : [],
+      } : null,
       events: db.prepare('SELECT * FROM events WHERE purchaseId = ? ORDER BY id').all(purchaseId),
     };
   }
@@ -334,13 +344,41 @@ export function createControl(dbPath: string, deps: Deps) {
     return p;
   };
 
-  async function refundDispute(purchaseId: string, body: any) {
+  // Ребёнок подписывает претензию, решает магазин. Деньги возвращаются, только если магазин подписал «accepted».
+  async function claimDispute(purchaseId: string, body: any) {
     const p = openCase(purchaseId);
     if (!checkRefundApproval(body?.approval, ownerKey(), p)) {
-      throw new ApiError(403, 'bad_signature', 'Возврат не подписан ключом ребёнка');
+      throw new ApiError(403, 'bad_signature', 'Претензия не подписана ключом ребёнка');
     }
-    db.prepare("UPDATE disputes SET status = 'approved', approval = ? WHERE purchaseId = ?").run(body.approval, purchaseId);
-    await startRefund(purchaseId, 'Ребёнок одобрил возврат по жалобе', 'dispute');
+    // Одна отправка: параллельный повтор не пройдёт условие status = 'open'.
+    if (!db.prepare("UPDATE disputes SET status = 'sent', approval = ? WHERE purchaseId = ? AND status = 'open'").run(body.approval, purchaseId).changes) {
+      throw new ApiError(409, 'not_waiting', 'Нет открытой жалобы');
+    }
+    const d = disputeRow(purchaseId);
+    const x = body?.evidence?.inspection;
+    const verdict = (v: unknown) => ['yes', 'no', 'unclear'].includes(v as string);
+    const inspection = x && verdict(x.matches) && verdict(x.damage) && typeof x.screen === 'boolean'
+      ? { matches: x.matches, damage: x.damage, screen: x.screen } : null;
+    log('dispute_sent', purchaseId, `Претензия отправлена магазину${inspection ? ', с заключением о фото' : ''}`);
+    let decision: any = null;
+    try {
+      const { decision_jwt } = await deps.claim({ purchaseId, kind: d.kind, note: d.note, approval: body.approval, evidence: { photo: !!d.photo, inspection } });
+      decision = verifyJws(decision_jwt, await deps.shopKey());
+      if (decision?.iss !== p.shopId || decision.purchase_id !== purchaseId || !['accepted', 'rejected'].includes(decision.decision)) throw new Error('bad decision signature');
+      db.prepare('UPDATE disputes SET shopDecision = ? WHERE purchaseId = ?').run(decision_jwt, purchaseId);
+    } catch (e) {
+      db.prepare("UPDATE disputes SET status = 'open' WHERE purchaseId = ?").run(purchaseId); // можно отправить ещё раз
+      log('dispute_error', purchaseId, `Магазин не ответил на претензию: ${e}`);
+      throw new ApiError(502, 'shop_unavailable', 'Магазин не ответил на претензию');
+    }
+    if (decision.decision === 'rejected') {
+      db.prepare("UPDATE disputes SET status = 'shop_rejected' WHERE purchaseId = ?").run(purchaseId);
+      log('dispute_rejected', purchaseId, `Магазин отклонил претензию: ${decision.reason}`);
+      return get(purchaseId);
+    }
+    db.prepare("UPDATE disputes SET status = 'approved' WHERE purchaseId = ?").run(purchaseId);
+    log('dispute_accepted', purchaseId, `Магазин принял претензию: ${decision.reason}`);
+    await startRefund(purchaseId, 'Магазин принял претензию, возвращает деньги', 'dispute');
     return get(purchaseId);
   }
 
@@ -415,7 +453,7 @@ export function createControl(dbPath: string, deps: Deps) {
 
   return {
     mandate, setMandate, purchase, confirm, reject, get, paymentCallback, shopCallback,
-    openDispute, dossier, refundDispute, declineDispute, requestTopup, confirmTopup, topup,
+    openDispute, dossier, claimDispute, declineDispute, requestTopup, confirmTopup, topup,
     balance: () => deps.wallet('/balance'),
     topups: () => deps.wallet('/topups'),
     list: () => (db.prepare('SELECT * FROM purchases ORDER BY rowid').all() as any[]).map(view),

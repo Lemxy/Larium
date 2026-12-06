@@ -38,6 +38,9 @@ test('объяснение выбора сравнивает магазины и
   const bought = (shopId: string) => ({ purchaseId: 'x', status: 'paid', total: 1, shopId, productId: 'p', product: { name: 'n' } });
   assert.match(explain(bought('shop2'), offers), /ეს ყველაზე იაფია/);
   assert.match(explain(bought('shop1'), offers), /ეს ყველაზე იაფი არ არის/);
+  assert.doesNotMatch(explain(bought('shop1'), offers), /საჩივრები/);
+  const flagged = [{ ...offer('shop1', 650), complaints: 2 }, offer('shop2', 590)];
+  assert.match(explain(bought('shop1'), flagged), /საჩივრები მაღაზიებზე: „shop1“ 2\./);
 });
 
 test('в одном ходе гречка сравнивается только с гречкой, а не с хлебом из соседнего поиска', async () => {

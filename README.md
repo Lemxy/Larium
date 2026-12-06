@@ -39,7 +39,7 @@ A purchase above the remaining budget waits for the child, with every firewall c
 
 ![Child's panel with a pending purchase and the firewall report](docs/screenshots/child-confirm.png)
 
-A "not delivered" dispute with its case file. The child approves or declines the refund.
+A "not delivered" dispute with its case file. The child signs the claim and sends it to the shop, or does not send it.
 
 ![Child's panel with an open dispute](docs/screenshots/child-dispute.png)
 
@@ -156,6 +156,7 @@ person who consents holds the key, so the keys sit with the parties, not with co
 | Confirmation above the budget (`ge.larium.confirmation.1`) | the child's key | control on `confirm`: same purchase, same amount, not older than 10 minutes | confirming from the parent's chat, the agent or the site server |
 | Checkout (`checkout_jwt`) | the shop's key (`GET /jwks` on shops) | control: merchant, item, quantity, total equal to the live price, not expired | the agent or anyone in between changing the price or the item |
 | Closed payment mandate | the agent's key, the one named in `cnf` (`agent/agent-key.pem`, the MCP server signs) | control: signature, `transaction_id` equals `sha256(checkout_jwt)`, payee and amount match | buying with a stolen `AGENT_TOKEN` but without the agent's key; a different agent spending the mandate |
+| Claim to the shop (`ge.larium.refund.1`) and the shop's decision | the child's key for the claim; the shop's key for the decision | control: the claim before it goes to the shop; the decision's signature, shop and purchase id before any refund | a refund the shop never agreed to; a claim sent from the parent's chat, the agent or the site server |
 | Payment and refund receipts | `payment/`'s own key (`GET /jwks`) | control, before it marks a purchase `paid`, `failed` or `refunded`: signature, operation, purchase id, amount, `reference` equal to the hash of the closed mandate | a forged callback: without the key it cannot move a purchase to `paid` or `refunded` |
 
 The child's key is registered with the first mandate (trust on first use) and cannot be replaced afterwards.
@@ -173,6 +174,7 @@ customer authentication is the child's confirmation, and deferred or recurring p
 | Part | Status |
 |---|---|
 | LLM (DeepSeek `deepseek-flash`) | Real API calls |
+| Photo check in disputes (Gemini `gemini-flash-latest`) | Real API calls, optional. Without `GEMINI_API_KEY` the child sees the photo only. |
 | MCP client and server | Real, `@modelcontextprotocol/sdk` over stdio |
 | Bank transfers | Real calls to **TBC BIS sandbox** (`test-api.tbcbank.ge`): OAuth client credentials, `POST /bab/v1/transfers/single`, status checks. The sandbox itself returns mocked answers. |
 | Bank decline | **Mocked.** The sandbox accepts any amount, so `DEMO_DECLINE_AMOUNT` makes `payment/` treat one amount as declined without calling the bank. |
@@ -246,9 +248,18 @@ do not depend on them. Splitting one large purchase into several turns is limite
   suggests a replacement.
 - **Not delivered or damaged:** the parent reports it from "my orders" on the profile page, with a note and a photo. Control builds a
   dossier (order, shop's signed checkout, payment receipt, the parent's note and photo, audit log entries) for the
-  child to review. The refund starts only with a signature from the child's device (`ge.larium.refund.1`), or the
-  child declines. A person judges the photo; there is no automatic image inspection, and delivery is not tracked
-  by itself. The parent's chat messages are not part of the dossier.
+  child to review. Next to the photo the child sees what Gemini found (is the ordered item visible, is damage
+  visible, does the picture look taken from a screen or the internet) and a flag if the same photo file was used in
+  another dispute. The child either signs the claim on their device (`ge.larium.refund.1`) and it goes to the shop
+  with Gemini's findings, or does not send it.
+- **The shop decides the refund.** It answers with a signed decision; control checks the signature and refunds only
+  on `accepted`. **Mocked rule:** the mock shop accepts "not delivered", and accepts "damaged" only if Gemini saw the
+  ordered item and the damage and the photo is not from a screen (without Gemini the photo counts as checked by
+  staff). A real shop would use its own rule. The parent sees the decision and the reason. The parent's chat
+  messages are not part of the dossier.
+- **Shop complaints** feed back into buying: the agent's search results carry each shop's number of complaints
+  (not counting ones the child did not send or the shop rejected), the model prefers the shop with fewer complaints when prices are close, and the
+  reply names shops with complaints.
 - The parent sees the last orders (names and statuses) and can open a dispute. A dispute moves no money.
 
 ## Trade-offs and known limitations
@@ -285,6 +296,8 @@ do not depend on them. Splitting one large purchase into several turns is limite
 - The site loads its fonts from Google Fonts; offline it falls back to Sylfaen.
 - Georgian reply templates were not checked by a native speaker.
 - The agent retries a few times when the DeepSeek API is busy (429, 500, 503); chat text goes to that external API.
+- Dispute photos and the parent's note go to the Gemini API when `GEMINI_API_KEY` is set. Its verdict is cached in memory
+  and is a hint only. The reused-photo check compares exact files, so a re-saved or cropped copy passes.
 
 **Scaling.** Control and payment are small services over SQLite; for many families they would move to Postgres
 with a row per family mandate. The model call is stateless and can be scaled or swapped. The polling of bank

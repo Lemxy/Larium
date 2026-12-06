@@ -16,6 +16,21 @@ const ID = /^[A-Za-z0-9_-]{1,64}$/;
 const dayInTbilisi = (offset: number, now = Date.now()) =>
   new Date(now + 4 * 3600_000 + offset * 86_400_000).toISOString().slice(0, 10);
 
+// МОК: правило магазина по претензиям. Настоящий магазин решал бы сам, у нас решение по заключению о фото,
+// которое Larium прикладывает к претензии. Без заключения (нет ключа Gemini) фото «смотрит сотрудник» и принимает.
+export type Evidence = { photo: boolean; inspection: { matches: string; damage: string; screen: boolean } | null };
+export function claimDecision(kind: string, e: Evidence): { decision: 'accepted' | 'rejected'; reason: string } {
+  const reject = (reason: string) => ({ decision: 'rejected' as const, reason });
+  if (kind === 'not_delivered') return { decision: 'accepted', reason: 'no_delivery_proof' };
+  if (!e.photo) return reject('no_photo');
+  const x = e.inspection;
+  if (!x) return { decision: 'accepted', reason: 'checked_by_staff' };
+  if (x.screen) return reject('photo_from_screen');
+  if (x.matches !== 'yes') return reject('photo_not_matching');
+  if (x.damage !== 'yes') return reject('no_damage_visible');
+  return { decision: 'accepted', reason: 'damage_confirmed' };
+}
+
 // Этапы заказа для отслеживания у мамы.
 export const STAGES = ['ordered', 'collected', 'packed', 'shipped', 'delivered'] as const;
 
@@ -25,6 +40,7 @@ export const STAGES = ['ordered', 'collected', 'packed', 'shipped', 'delivered']
 export function createShops(catalog: Catalog, callback: Callback, callbackDelayMs = 3000, signingKey = newSigningKey(), stageMs = 30_000) {
   const outOfStock = new Set<string>();
   const orders = new Map<string, { orderId: string; key: string; at: number }>(); // purchaseId -> заказ, повтор не создаёт второй
+  const claims = new Map<string, string>(); // purchaseId -> подписанное решение, повтор получает то же
   const stage = (at: number) => STAGES[Math.min(STAGES.length - 1, Math.floor((Date.now() - at) / stageMs))];
   const view = (shopId: string, shopName: string, p: Item) => ({
     shopId, shopName, productId: p.productId, name: p.name, description: p.description ?? p.name,
@@ -59,6 +75,20 @@ export function createShops(catalog: Catalog, callback: Callback, callbackDelayM
         .finally(() => setTimeout(() => outOfStock.delete(stockKey), callbackDelayMs)), callbackDelayMs);
     }
     return { status: 200, data: { orderId, status: 'accepted' } };
+  }
+
+  // Претензия по доставленному заказу. Решение магазин подписывает: control проверит, что вернуть деньги решил он.
+  function claim(body: any) {
+    const { purchaseId, kind, evidence } = body ?? {};
+    if (typeof purchaseId !== 'string' || !ID.test(purchaseId) || !['not_delivered', 'damaged'].includes(kind)
+      || typeof evidence?.photo !== 'boolean') return { status: 400, data: { error: { code: 'bad_request', message: 'bad_request' } } };
+    const o = orders.get(purchaseId);
+    if (!o) return { status: 404, data: { error: { code: 'not_found', message: 'not_found' } } };
+    if (!claims.has(purchaseId)) {
+      const { decision, reason } = claimDecision(kind, { photo: evidence.photo, inspection: evidence.inspection ?? null });
+      claims.set(purchaseId, signJws({ iss: o.key.split('/')[0], purchase_id: purchaseId, decision, reason, iat: Math.floor(Date.now() / 1000) }, signingKey));
+    }
+    return { status: 200, data: { decision_jwt: claims.get(purchaseId) } };
   }
 
   // AP2 checkout_jwt: магазин подписывает корзину и цену, так что ни агент, ни control не могут их изменить.
@@ -98,7 +128,7 @@ export function createShops(catalog: Catalog, callback: Callback, callbackDelayM
         return void (o ? send(200, { orderId: o.orderId, stage: stage(o.at) }) : send(404, { error: { code: 'not_found', message: 'not_found' } }));
       }
       if (req.method === 'GET' && url.pathname === '/jwks') return void send(200, { keys: [publicJwk(signingKey)] });
-      if (req.method === 'POST' && (url.pathname === '/orders' || url.pathname === '/checkout')) {
+      if (req.method === 'POST' && ['/orders', '/checkout', '/claims'].includes(url.pathname)) {
         let text = '';
         for await (const chunk of req.setEncoding('utf8')) {
           text += chunk;
@@ -106,7 +136,7 @@ export function createShops(catalog: Catalog, callback: Callback, callbackDelayM
         }
         let body: any = null;
         try { body = JSON.parse(text); } catch {}
-        const { status, data } = url.pathname === '/orders' ? order(body) : checkout(body);
+        const { status, data } = url.pathname === '/orders' ? order(body) : url.pathname === '/claims' ? claim(body) : checkout(body);
         return void send(status, data);
       }
       send(404, { error: { code: 'not_found', message: 'not_found' } });

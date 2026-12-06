@@ -29,10 +29,27 @@ async function call(url: string, body?: unknown) {
 
 const server = new McpServer({ name: 'larium', version: '0.1.0' });
 
+// Жалобы покупателя по магазинам из журнала control; не отправленные плательщиком и отклонённые магазином не считаем.
+async function complaints(): Promise<Record<string, number>> {
+  const res = await fetch(`${control}/purchases`, { headers: { authorization: `Bearer ${process.env.AGENT_TOKEN}` }, signal: AbortSignal.timeout(5_000) });
+  const count: Record<string, number> = {};
+  for (const p of (res.ok ? (await res.json() as any).purchases : null) ?? []) {
+    if (p.dispute && !['declined', 'shop_rejected'].includes(p.dispute.status)) count[p.shopId] = (count[p.shopId] ?? 0) + 1;
+  }
+  return count;
+}
+
 server.registerTool('search_products', {
-  description: 'Search shop catalogs. Names are in Georgian, so write q as one short Georgian word. Prices are in tetri (100 tetri = 1 GEL).',
+  description: 'Search shop catalogs. Names are in Georgian, so write q as one short Georgian word. Prices are in tetri (100 tetri = 1 GEL). '
+    + 'complaints: how many buyer complaints (damaged or not delivered) the shop has.',
   inputSchema: { q: z.string().min(1).max(100) },
-}, async ({ q }) => call(`${shops}/products?q=${encodeURIComponent(q)}`));
+}, async ({ q }) => {
+  const [result, count] = await Promise.all([call(`${shops}/products?q=${encodeURIComponent(q)}`), complaints().catch(() => ({} as Record<string, number>))]);
+  if (result.isError) return result;
+  const data = JSON.parse(result.content[0].text);
+  for (const p of data.products ?? []) p.complaints = count[p.shopId] ?? 0;
+  return { ...result, content: [{ type: 'text' as const, text: JSON.stringify(data) }] };
+});
 
 server.registerTool('request_purchase', {
   description: 'Ask payment control to buy a product. Control decides: it may pay, refuse, or wait for a human.',

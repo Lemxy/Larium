@@ -208,8 +208,16 @@ section h2 { font-size: clamp(1.5rem, 2.4vw, 2rem); }
 .composer button { justify-self: start; }
 
 /* ---------- Панель ребёнка ---------- */
-.login { max-width: 420px; margin: 8vh clamp(16px, 8vw, 120px); display: grid; gap: 10px; }
-.login h1 { font-size: 2.6rem; }
+.login { max-width: 440px; margin: 8vh auto; padding: 0 16px; }
+/* вкладки на верхнем краю карточки, как у картотеки: активная сливается с формой */
+.auth-tabs { display: grid; grid-template-columns: 1fr 1fr; }
+.auth-tabs button { border-radius: 0; background: var(--wall-line); color: var(--muted); font-weight: 800; padding: .75em 1em; border: 2px solid var(--ink); border-bottom-color: var(--ink); }
+.auth-tabs button + button { border-left: 0; }
+.auth-tabs button[aria-pressed="true"] { background: var(--paper); color: var(--ink); border-bottom-color: var(--paper); }
+.auth-tabs button:hover { background: var(--paper); color: var(--ink); border-color: var(--ink); border-bottom-color: var(--ink); }
+.auth-tabs button[aria-pressed="true"]:hover { border-bottom-color: var(--paper); }
+.auth-tabs + form { border-top: 0; }
+.login h1 { font-size: clamp(1.9rem, 8vw, 2.6rem); overflow-wrap: anywhere; }
 .login .lede { margin: 0 0 .8em; }
 .login form { display: grid; gap: 10px; background: var(--paper); border: 2px solid var(--ink); padding: 22px; }
 .login form label { display: grid; gap: 4px; font-weight: 600; }
@@ -299,6 +307,15 @@ section h2 { font-size: clamp(1.5rem, 2.4vw, 2rem); }
 .dossier summary { cursor: pointer; font-weight: 600; }
 .dossier img { display: block; max-width: 100%; max-height: 360px; border: 2px solid var(--ink); }
 .dossier ul { font-size: .85rem; padding-left: 18px; }
+/* Заключение по фото: бланк экспертизы, подшитый к делу. Флаги тем же штампом, что предупреждения на ценниках. */
+.inspect { margin: 10px 0; padding: 10px 12px; background: var(--paper); border: 2px solid var(--ink); border-left-width: 6px; }
+.inspect p { margin: .3em 0; }
+.inspect-head { font-weight: 800; text-transform: uppercase; letter-spacing: .04em; font-size: .8rem; }
+.inspect dl { display: grid; grid-template-columns: auto 1fr; gap: 2px 12px; margin: 6px 0; }
+.inspect dt { color: var(--muted); }
+.inspect dd { margin: 0; font-weight: 800; }
+.inspect dd.inspect-no { color: var(--stamp); }
+.inspect-flag { display: inline-block; margin: 6px 0; padding: 4px 8px; border: 2px solid var(--stamp); background: var(--stamp-bg); color: var(--stamp); font-weight: 800; font-size: .88rem; transform: rotate(-1deg); }
 .stamp-head { margin: 0; font-size: 1.2rem; font-weight: 800; }
 .stamp-sum { font: 400 1.8rem var(--price); }
 .stamp-why { margin: 4px 0 12px; }

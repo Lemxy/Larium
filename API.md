@@ -61,6 +61,13 @@ MCP-сервер с инструментами `search_products`, `request_purch
 `GET /orders/{purchaseId}` -> `{"orderId", "stage"}`, этап доставки для мамы: `ordered`, `collected`, `packed`,
 `shipped`, `delivered`. МОК: этапы идут сами, по 30 секунд на этап, чтобы их было видно на демо.
 
+`POST /claims` `{"purchaseId", "kind", "note", "approval", "evidence": {"photo": bool, "inspection": {...} | null}}`
+-> `{"decision_jwt"}`: претензия по заказу. Решение подписано ключом магазина:
+`{iss: shopId, purchase_id, decision: "accepted" | "rejected", reason, iat}`. Повтор получает то же решение.
+МОК: «не привезли» принимается; «испорчено» только если по заключению видны товар и повреждение и фото не с экрана
+(`reason`: `damage_confirmed`, `no_delivery_proof`, `checked_by_staff`, `no_photo`, `photo_from_screen`,
+`photo_not_matching`, `no_damage_visible`).
+
 Если товара не оказалось: `POST control/callbacks/shop`
 `{"purchaseId", "orderId", "status": "out_of_stock"}`.
 
@@ -76,6 +83,7 @@ MCP-сервер с инструментами `search_products`, `request_purch
 3. Принимать заказ (`POST /orders`), идемпотентно по `purchaseId`.
 4. Сообщать control, если товара нет, с `SHOP_TOKEN`.
 5. По желанию отдавать этап доставки (`GET /orders/{purchaseId}`); без него у заказа просто нет шкалы.
+6. Решать претензии (`POST /claims`) своим правилом и подписывать решение тем же ключом.
 
 Магазину не нужны ни мандат, ни банковские ключи, ни доступ к `payment/`: деньги двигает только control.
 
@@ -97,7 +105,7 @@ Cookie `sid_parent` и `sid_child` (HttpOnly, SameSite=Strict). Страницы
 `{"number", "items": [...]}`, в товаре `purchaseId`, название, количество, статус, статус жалобы `dispute` или `null`,
 этап доставки `stage` из `shops` или `null`; без сумм), `POST /api/orders/{id}/problem` (жалоба), `GET /api/products?q=` (каталог `shops`) и `GET /api/limits` ->
 `{"mandate": true, "budget", "remaining", "categories", "validUntil"}` или `{"mandate": false}`: только бюджет и категории из мандата, без покупок и подписей.
-Только ребёнок: `/api/mandate`, `/api/purchases`, `/api/purchases/{id}/confirm|reject|dossier|refund|dispute-decline`,
+Только ребёнок: `/api/mandate`, `/api/purchases`, `/api/purchases/{id}/confirm|reject|dossier|claim|dispute-decline`,
 `/api/events`, `GET /api/agent-key` (ключ агента для `cnf`).
 Сайт ходит в `shops` по `SHOPS_URL`. Запросы кроме GET только с `content-type: application/json`.
 
@@ -158,17 +166,22 @@ Cookie `sid_parent` и `sid_child` (HttpOnly, SameSite=Strict). Страницы
 `POST /purchases/{id}/reject` без подписи. Оба только с `OWNER_TOKEN`.
 У покупки есть `confirmation` (JWS или `null`) и `paymentReceipt` (поля квитанции и `jws`, подписанный payment).
 
-`GET /purchases` список для сайта. У покупки есть `dispute` (`{kind, note, status, createdAt, hasPhoto}` или `null`).
-`status` жалобы: `open`, `approved` (ребёнок одобрил возврат), `declined`, `closed` (товара не оказалось, деньги
+`GET /purchases` список для сайта. У покупки есть `dispute` (`{kind, note, status, createdAt, hasPhoto, shopReason}` или `null`).
+`status` жалобы: `open`, `sent` (ждём ответа магазина), `approved` (магазин принял, идёт возврат), `shop_rejected`
+(магазин отказал, причина в `shopReason`), `declined` (ребёнок не отправил), `closed` (товара не оказалось, деньги
 возвращаются и так; событие `dispute_closed`).
 
 Жалоба после доставки (всё только с `OWNER_TOKEN`):
 - `POST /purchases/{id}/dispute` `{"kind": "not_delivered" | "damaged", "note", "photo"}`: только на `paid`, одна на покупку.
   `photo` необязателен: `data:image/jpeg;base64,...` до 250 000 знаков.
-- `GET /purchases/{id}/dossier` -> `{"purchase", "dispute", "events"}`: досье с фото и записями журнала.
-- `POST /purchases/{id}/refund` `{"approval": "<JWS>"}`: подпись ключа ребёнка над
-  `{"vct": "ge.larium.refund.1", "purchase_id", "amount", "iat"}`. Дальше `refunding` и `refunded` с `reasonCode: "dispute"`.
-- `POST /purchases/{id}/dispute-decline`: отклонить жалобу.
+- `GET /purchases/{id}/dossier` -> `{"purchase", "dispute", "events"}`: досье с фото и записями журнала. В `dispute.photoReusedIn` покупки, в жалобах на которые был тот же файл фото.
+  Сайт добавляет к ответу `inspection`: `{matches, damage: "yes"|"no"|"unclear", screen: bool, summary}` от Gemini или `null`.
+- `POST /purchases/{id}/claim` `{"approval": "<JWS>", "evidence": {"inspection": {...} | null}}`: подпись ключа ребёнка над
+  `{"vct": "ge.larium.refund.1", "purchase_id", "amount", "iat"}`. control отправляет претензию магазину (`POST /claims`),
+  проверяет подпись решения и только при `accepted` начинает возврат: `refunding` и `refunded` с `reasonCode: "dispute"`.
+  Магазин не ответил или подпись неверна: `502 shop_unavailable`, жалоба снова `open`. Сайт сам кладёт в `evidence`
+  заключение Gemini.
+- `POST /purchases/{id}/dispute-decline`: не отправлять жалобу магазину.
 
 `GET /events?after=<id>` audit log и уведомления:
 
