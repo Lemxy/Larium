@@ -39,6 +39,7 @@ server.registerTool('request_purchase', {
   inputSchema: {
     requestId: id, shopId: id, productId: id, quantity: z.number().int().min(1).max(100), reason: z.string().max(500),
     deliverBy: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable().optional().describe('Delivery deadline, only if the user gave one'),
+    orderRef: id.optional().describe('Set by the system, leave empty'),
   },
 }, async (args) => {
   // AP2: берём у магазина подписанную корзину и подписываем над ней закрытый мандат ключом агента из cnf.

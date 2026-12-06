@@ -59,7 +59,8 @@ try {
   await sleep(2500);
   // Ключ ребёнка: в жизни он в браузере, здесь в памяти теста.
   const child = newSigningKey();
-  const limits = { budget: 30000, perPurchaseLimit: 15000, categories: ['grocery', 'pharmacy_otc', 'household'], validUntil: '2099-12-31' };
+  // 200 ₾: наушники Pro за 220 ₾ выходят за бюджет и ждут ребёнка.
+  const limits = { budget: 20000, categories: ['grocery', 'pharmacy_otc', 'household'], validUntil: '2099-12-31' };
   const { jwk: agentKey } = await api('GET', `${AGENT}/key`);
   const unsigned = await api('PUT', `${CONTROL}/mandate`, owner, { mandate: signJws(openPaymentMandate(limits, agentKey), newSigningKey()) });
   check('мандат без ключа ребёнка не принят', unsigned.error?.code === 'bad_key');
@@ -84,7 +85,7 @@ try {
   await ask('s2', 'მიყიდე ყურსასმენი Pro');
   got = await fresh();
   const waiting = got.find((p) => p.status === 'needs_confirmation');
-  check('дороже лимита ждёт ребёнка', !!waiting, show(got));
+  check('дороже остатка бюджета ждёт ребёнка', !!waiting, show(got));
   if (waiting) {
     console.log('  [ребёнок подтверждает]');
     const forged = await api('POST', `${CONTROL}/purchases/${waiting.purchaseId}/confirm`, owner, { confirmation: signJws(confirmation(waiting), newSigningKey()) });
@@ -100,6 +101,9 @@ try {
     check('цепочка: корзина магазина, мандат агента над ней', !!verifyJws(paid.checkout?.jws, shopKey)
       && !!verifyJws(paid.paymentMandateJws, agentKey) && paid.paymentMandate.transaction_id.length === 43);
   }
+  // Ребёнок подписывает мандат заново: потраченное обнуляется, следующие сценарии снова в пределах бюджета.
+  const renewed = await api('PUT', `${CONTROL}/mandate`, owner, { mandate: signJws(openPaymentMandate(limits, agentKey, Math.floor(Date.now() / 1000) + 1), child) });
+  check('новый мандат начинает бюджет с нуля', renewed.spent === 0);
 
   await ask('s3', 'მიყიდე შაქარი');
   got = await fresh();

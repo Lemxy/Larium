@@ -127,7 +127,19 @@ section h2 { font-size: clamp(1.5rem, 2.4vw, 2rem); }
 .catalog > section + section { margin-top: 44px; }
 
 .orders { list-style: none; margin: 14px 0 0; padding: 0; display: grid; gap: 10px; }
-.order { display: grid; grid-template-columns: 1fr auto; gap: 6px 14px; align-items: center; background: var(--paper); border: 2px solid var(--ink); padding: 12px 14px; }
+.order { background: var(--paper); border: 2px solid var(--ink); }
+.order > summary { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 14px; padding: 12px 14px; cursor: pointer; list-style: none; }
+.order > summary::-webkit-details-marker { display: none; }
+.order > summary::after { content: '▾'; margin-left: 4px; font-weight: 800; transform: rotate(-90deg); }
+.order[open] > summary::after { transform: none; }
+.order[open] > summary { border-bottom: 2px solid var(--ink); }
+.order > summary:focus-visible { outline: 3px solid var(--blue); outline-offset: -3px; }
+.order-no { font-size: 1.05rem; }
+.order-count { color: var(--muted); font-size: .9rem; }
+.order > summary .order-status { margin-left: auto; }
+.order-items { list-style: none; margin: 0; padding: 0 14px; }
+.order-item { display: grid; grid-template-columns: 1fr auto; gap: 6px 14px; align-items: center; padding: 12px 0; }
+.order-item + .order-item { border-top: 1px dashed var(--muted); }
 .order-status { font-weight: 800; font-size: .9rem; }
 .track { grid-column: 1 / -1; list-style: none; margin: 4px 0 2px; padding: 0; display: grid; grid-template-columns: repeat(5, 1fr); }
 .track li { position: relative; padding-top: 22px; text-align: center; font-size: .8rem; line-height: 1.3; color: var(--muted); }
@@ -178,11 +190,16 @@ section h2 { font-size: clamp(1.5rem, 2.4vw, 2rem); }
 .slip { padding: 8px 12px; max-width: 92%; }
 .slip p { margin: 0; white-space: pre-line; }
 .slip-who { font-size: .72rem; font-weight: 800; letter-spacing: .06em; }
-.slip-agent { align-self: flex-start; background: var(--kraft); animation: print .4s steps(8, end); }
+.slip-agent { align-self: flex-start; background: var(--kraft); }
+/* каретка печати, пока агент «печатает» ответ */
+.slip.typing p::after { content: ''; display: inline-block; width: .45em; height: 1em; margin-left: 2px; vertical-align: text-bottom; background: var(--ink); animation: blink .7s steps(1) infinite; }
+@keyframes blink { 50% { opacity: 0; } }
+.track-link { display: inline-block; margin-top: 6px; color: var(--ink); font-weight: 800; font-size: .9rem; text-decoration: underline; text-decoration-thickness: 2px; text-underline-offset: 3px; }
+.track-link::after { content: ' →'; }
+.track-link:hover { color: var(--blue); }
 .slip-user { align-self: flex-end; background: var(--ink); color: var(--paper); }
 /* единственная анимация: ответ агента «печатается» сверху вниз, как чек */
-@keyframes print { from { clip-path: inset(0 0 100% 0); } to { clip-path: inset(0); } }
-@media (prefers-reduced-motion: reduce) { .slip-agent { animation: none; } }
+@media (prefers-reduced-motion: reduce) { .slip.typing p::after { animation: none; } }
 .tape-status:empty { margin: 0; min-height: 0; }
 .tape-status { min-height: 1.4em; color: var(--muted); margin: 8px 0; font-size: .9rem; }
 .composer { display: grid; gap: 8px; }
@@ -205,13 +222,34 @@ section h2 { font-size: clamp(1.5rem, 2.4vw, 2rem); }
 /* ---------- Профиль ---------- */
 .profile-btn { background: var(--ink); color: var(--paper); border: 2px solid var(--ink); border-radius: var(--r-field); padding: .35em 1em; font-weight: 800; text-decoration: none; }
 .profile-btn:hover { background: var(--stamp); border-color: var(--stamp); }
-.profile dl { display: grid; grid-template-columns: auto 1fr; gap: 10px 20px; margin: 0; background: var(--paper); border: 2px solid var(--ink); padding: 22px; }
+.profile {
+  margin: 6vh clamp(16px, 6vw, 96px) 8vh; display: grid; align-items: start;
+  grid-template-columns: minmax(260px, 400px) minmax(0, 680px); gap: 28px clamp(24px, 5vw, 72px);
+}
+.profile h1 { font-size: 2.6rem; }
+.profile-side { display: grid; gap: 10px; }
+.profile-side > dl { display: grid; grid-template-columns: auto 1fr; gap: 10px 20px; margin: 0; background: var(--paper); border: 2px solid var(--ink); padding: 22px; }
 .profile dt { color: var(--muted); }
 .profile dd { margin: 0; font-weight: 800; }
-.profile section { margin-top: 10px; }
-.profile h2 { font-size: 1.1rem; margin-bottom: 8px; }
+.profile-side section { margin-top: 10px; }
+.profile-side h2 { font-size: 1.1rem; margin-bottom: 8px; }
+/* правила ребёнка висят крафтовым ценником, как товары на витрине */
+.rules { background: var(--kraft); border: 2px solid var(--ink); padding: 16px 20px; box-shadow: var(--tag-shadow); }
+.rules-left { margin: 0 0 12px; display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; }
+.rules-left b { font: 400 2.4rem/1 var(--price); }
+.rules dl { display: grid; grid-template-columns: auto 1fr; gap: 6px 16px; margin: 0 0 10px; }
+.rules dt { color: var(--ink); opacity: .75; }
+.rules .note { color: var(--ink); margin: 0; }
+.profile-orders { padding-top: .4rem; }
+.profile-orders > .note { margin: 0; }
+/* товар, на который пришли из чата: синяя полоса слева и шкала заполняется слева направо */
+.order:has(.focus) { border-color: var(--blue); box-shadow: 6px 6px 0 var(--blue); }
+.order-item.focus { box-shadow: inset 5px 0 0 var(--blue); padding-left: 14px; margin-left: -14px; }
+.order-item.focus .track { animation: draw .9s ease-out both; }
+@keyframes draw { from { clip-path: inset(0 100% 0 0); } to { clip-path: inset(0); } }
+@media (prefers-reduced-motion: reduce) { .order-item.focus .track { animation: none; } }
 .family-code { display: table; margin: 0 0 8px; font-size: 1.8rem; font-weight: 800; letter-spacing: .18em; border: 2px dashed var(--ink); background: #fff; padding: .2em .6em; user-select: all; }
-.profile button { justify-self: start; margin-top: 14px; }
+#logout { justify-self: start; margin-top: 4px; }
 
 .ledger {
   display: grid; gap: 28px clamp(24px, 4vw, 56px);
@@ -288,6 +326,7 @@ td { padding: 8px 10px; border-bottom: 1px solid var(--wall-line); vertical-alig
 .event-alert .event-type { color: var(--stamp); font-weight: 800; }
 
 @media (max-width: 900px) {
+  .profile { grid-template-columns: 1fr; }
   .shop-layout { grid-template-columns: 1fr; }
   .side { position: static; max-height: none; overflow: visible; }
   .chat .slips { max-height: 60vh; }

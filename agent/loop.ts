@@ -31,7 +31,7 @@ export const gel = (tetri: number) => `${(tetri / 100).toFixed(2)} ₾`;
 export function describe(p: Purchase): string {
   const texts: Record<string, string> = {
     paid: `გადახდილია, ${gel(p.total)}.`,
-    needs_confirmation: `${p.reasonCode === 'unusual_quantity' ? 'რაოდენობა უჩვეულოდ დიდია' : `${gel(p.total)} ლიმიტზე მეტია`}. ველოდები გადამხდელის დადასტურებას.`,
+    needs_confirmation: `${p.reasonCode === 'unusual_quantity' ? 'რაოდენობა უჩვეულოდ დიდია' : `${gel(p.total)}`}. ველოდები გადამხდელის დადასტურებას.`,
     paying: 'გადახდა მუშავდება.',
     failed: 'ბანკმა გადახდა უარყო. თანხა არ ჩამოიჭრა.',
     refunding: 'პროდუქტი აღარ არის, თანხა ბრუნდება.',
@@ -184,6 +184,7 @@ ${UNFINISHED}` };
             throw new Error(`blocked: the user's maximum is ${cap} tetri. Search first and request only a product within it.`);
           }
           args.requestId = createHash('sha256').update(`${turnId}:${args.shopId}:${args.productId}`).digest('hex').slice(0, 40);
+          args.orderRef = turnId; // всё купленное за одно сообщение мама видит одним заказом
         }
         result = await callTool(name, args);
         const data = JSON.parse(result);

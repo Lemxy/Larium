@@ -5,7 +5,7 @@ import { test } from 'node:test';
 import { firewall, inspectText } from './firewall.ts';
 
 const product = { name: 'ზეთი', description: '1 ლ', category: 'grocery', price: 700, inStock: true };
-const mandate = { budget: 30000, spent: 0, perPurchaseLimit: 15000, categories: ['grocery'], validUntil: '2099-01-01' };
+const mandate = { budget: 30000, spent: 0, categories: ['grocery'], validUntil: '2099-01-01' };
 const run = (over: object = {}, quantity = 1) =>
   firewall({ product: { ...product, ...over }, mandate, quantity, deliverBy: null, today: '2026-12-06' });
 const failed = (checks: ReturnType<typeof firewall>) => checks.filter((c) => c.verdict !== 'pass').map((c) => c.code);
@@ -37,9 +37,9 @@ test('настоящий каталог: блокируется только т�
   assert.deepEqual(flagged, ['p8']);
 });
 
-test('действия агента: количество, лимит, категория', () => {
+test('действия агента: количество, бюджет, категория', () => {
   assert.deepEqual(failed(run({}, 3)), []);
-  assert.deepEqual(failed(run({}, 10)), ['unusual_quantity']); // 70 лари в пределах лимита, но ждёт ребёнка
-  assert.deepEqual(failed(run({ price: 20000 })), ['over_limit']);
+  assert.deepEqual(failed(run({}, 10)), ['unusual_quantity']); // 70 лари в пределах бюджета, но ждёт ребёнка
+  assert.deepEqual(failed(run({ price: 40000 })), ['over_budget']);
   assert.deepEqual(failed(run({ category: 'pharmacy_rx' })), ['category_not_allowed']);
 });

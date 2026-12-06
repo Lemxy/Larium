@@ -18,19 +18,37 @@
 </header>
 <p class="strip">სატესტო ვერსია: მაღაზიები, ფასები და მიტანა გამოგონილია.</p>
 
-<main class="login profile">
-  <h1>პროფილი</h1>
-  <dl>
-    <dt>ლოგინი</dt><dd id="me"></dd>
-    <dt>ვინ ხართ?</dt><dd id="role"></dd>
-    <dt id="other-label"></dt><dd id="other"></dd>
-  </dl>
-  <section id="invite" hidden>
-    <h2>კოდი გადამხდელისთვის:</h2>
-    <p class="family-code" id="code"></p>
-    <p class="note">გადამხდელი ამ კოდს რეგისტრაციისას წერს.</p>
+<main class="profile">
+  <div class="profile-side">
+    <h1>პროფილი</h1>
+    <dl>
+      <dt>ლოგინი</dt><dd id="me"></dd>
+      <dt>ვინ ხართ?</dt><dd id="role"></dd>
+      <dt id="other-label"></dt><dd id="other"></dd>
+    </dl>
+    <section id="invite" hidden>
+      <h2>კოდი გადამხდელისთვის:</h2>
+      <p class="family-code" id="code"></p>
+      <p class="note">გადამხდელი ამ კოდს რეგისტრაციისას წერს.</p>
+    </section>
+    <section class="rules" id="rules" aria-labelledby="rules-title" hidden>
+      <h2 id="rules-title">რისი ყიდვა შემიძლია</h2>
+      <p class="rules-left"><b id="r-left"></b> <span>ბიუჯეტიდან დარჩა</span></p>
+      <dl>
+        <dt>რას ვყიდულობ</dt><dd id="r-cats"></dd>
+        <dt>მოქმედებს</dt><dd id="r-until"></dd>
+      </dl>
+      <p class="note">ზოგ შესყიდვას ჯერ გადამხდელი ადასტურებს. რეცეპტით გაცემულ წამლებს ვერ ვყიდულობ.</p>
+    </section>
+    <button type="button" id="logout">გასვლა</button>
+  </div>
+
+  <section class="profile-orders" id="orders-box" aria-labelledby="orders-title" hidden>
+    <h2 id="orders-title">ჩემი შეკვეთები</h2>
+    <p class="note">ბოლო ექვსი შეკვეთა. ეტაპებს მაღაზია აახლებს.</p>
+    <p class="empty" id="orders-empty">ჯერ არაფერი გიყიდიათ.</p>
+    <ul class="orders" id="orders"></ul>
   </section>
-  <button type="button" id="logout">გასვლა</button>
 </main>
 </body>
 </html>

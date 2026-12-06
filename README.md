@@ -3,8 +3,8 @@
 A shopping agent for elderly parents in Georgia, paid for and supervised by their adult child abroad.
 The parent writes in Georgian ("წიწიბურა და წნევის წამალი გამითავდა", "I ran out of buckwheat and blood
 pressure pills"). The agent searches several shops, compares prices and delivery dates, explains its choice
-and pays by itself while the purchase fits the mandate the child set: budget, per-purchase limit, allowed
-categories, expiry date. Anything above the limit waits for the child's confirmation. A separate service
+and pays by itself while the purchase fits the mandate the child set: budget, allowed
+categories, expiry date. Anything above the remaining budget waits for the child's confirmation. A separate service
 without any LLM checks every payment and writes an audit log.
 
 National AI Hackathon 2026 (GAIA), Agentic Payments and AI E-commerce.
@@ -35,7 +35,7 @@ medicine is refused.
 
 ![Parent's shop page with the chat](docs/screenshots/parent.png)
 
-A purchase above the limit waits for the child, with every firewall check listed.
+A purchase above the remaining budget waits for the child, with every firewall check listed.
 
 ![Child's panel with a pending purchase and the firewall report](docs/screenshots/child-confirm.png)
 
@@ -72,7 +72,7 @@ flowchart LR
 | `control/` | 4003 | Holds the mandate, decides `paying` / `needs_confirmation` / `rejected`, starts payments, refunds, audit log. |
 | `payment/` | 4004 | Transfers through TBC BIS sandbox, idempotency, status polling, refunds. Virtual family balance and Solana Pay top-ups on Devnet. |
 | `shops/` | 4001 | Three fictional shops (two markets, one pharmacy) from `shops/catalog.json`, orders, out-of-stock callback. |
-| `web/` | 3000 | Parent's shop page with price tags, cart and chat at `/`, child's panel at `/child` (mandate, confirm, purchases, audit log). Holds `OWNER_TOKEN` server-side. |
+| `web/` | 3000 | Parent's shop page with price tags, cart and chat at `/`, parent's profile at `/profile` (orders with delivery stages, the child's rules in plain words), child's panel at `/child` (mandate, confirm, purchases, audit log). Holds `OWNER_TOKEN` server-side. |
 
 The API between parts is in [API.md](API.md).
 
@@ -86,7 +86,7 @@ The API between parts is in [API.md](API.md).
    expired, suspicious text in name or description, category allowed, in stock, delivery date before the
    deadline, then the shop's and the agent's signatures against the live price. Any failure means `rejected`;
    no human can override it.
-4. Then limits: above the per-purchase limit or the remaining budget, or more than 3 pieces of one item,
+4. Then limits: above the remaining budget, or more than 3 pieces of one item,
    means `needs_confirmation`.
    The child confirms with a signature from their device, or rejects. On confirm, control fetches the product
    again and refuses if the price changed or the shop's checkout (valid 1 hour) expired.
@@ -128,7 +128,7 @@ what a user has authorised an agent to pay for, and proof of it. ACP and UCP foc
 agent and merchant, which in our case is a mock.
 
 - The child's settings are an open payment mandate `mandate.payment.open.1` with the AP2 constraints
-  `payment.amount_range` (per-purchase limit), `payment.budget`, `payment.execution_date` and our own
+  `payment.budget`, `payment.execution_date` and our own
   `ge.larium.allowed_categories` (AP2 has no category constraint). Control makes its decisions by reading these
   constraints, not a separate copy of the limits.
 - The open mandate carries `cnf.jwk`: the public key of our agent. Only that agent can spend under it.
@@ -153,7 +153,7 @@ person who consents holds the key, so the keys sit with the parties, not with co
 | Document | Signed by | Checked by | What it stops |
 |---|---|---|---|
 | Open mandate (limits) | the child's key, created in the browser with WebCrypto, not extractable, kept in IndexedDB | control on `PUT /mandate`; it then decides only by the signed constraints | raising limits with a stolen `OWNER_TOKEN` or a compromised site server; replaying an old mandate to reset spending (`iat` must grow) |
-| Confirmation above the limit (`ge.larium.confirmation.1`) | the child's key | control on `confirm`: same purchase, same amount, not older than 10 minutes | confirming from the parent's chat, the agent or the site server |
+| Confirmation above the budget (`ge.larium.confirmation.1`) | the child's key | control on `confirm`: same purchase, same amount, not older than 10 minutes | confirming from the parent's chat, the agent or the site server |
 | Checkout (`checkout_jwt`) | the shop's key (`GET /jwks` on shops) | control: merchant, item, quantity, total equal to the live price, not expired | the agent or anyone in between changing the price or the item |
 | Closed payment mandate | the agent's key, the one named in `cnf` (`agent/agent-key.pem`, the MCP server signs) | control: signature, `transaction_id` equals `sha256(checkout_jwt)`, payee and amount match | buying with a stolen `AGENT_TOKEN` but without the agent's key; a different agent spending the mandate |
 | Payment and refund receipts | `payment/`'s own key (`GET /jwks`) | control, before it marks a purchase `paid`, `failed` or `refunded`: signature, operation, purchase id, amount, `reference` equal to the hash of the closed mandate | a forged callback: without the key it cannot move a purchase to `paid` or `refunded` |
@@ -162,7 +162,7 @@ The child's key is registered with the first mandate (trust on first use) and ca
 
 **Not full AP2:** mandates are plain JSON in compact JWS, not SD-JWT verifiable credentials, so there is no selective
 disclosure (between our own services there is nothing to hide). The three mock shops share one key, new on every
-start. Human confirmation above the limit is our addition (`ge.larium.confirmation.1`); AP2 does not describe it.
+start. Human confirmation above the budget is our addition (`ge.larium.confirmation.1`); AP2 does not describe it.
 
 **TBC Open Banking ideas.** We could not use TBC Open Banking PIS (even the test environment needs a company
 certificate issued after a review), but the design follows it: customer consent is our mandate, strong
@@ -227,15 +227,15 @@ can override). The child sees the result of every rule next to each purchase.
 |---|---|---|
 | Command hidden in a product description, in English, Russian or Georgian | `injection` | block |
 | Invisible or text-direction characters, Latin and Cyrillic letters mixed in one word | `hidden_text` | block |
-| Agent talked into buying 10 pieces that still fit the limit | `quantity` | hold |
+| Agent talked into buying 10 pieces that still fit the budget | `quantity` | hold |
 | Agent picks a product above the maximum price the user wrote | agent code, before control | not requested |
-| Expensive item or budget exhausted | `limit` | hold |
+| Purchase above the remaining budget | `budget` | hold |
 | Prescription medicine or a category outside the mandate | `category` | block |
 | Price or item changed between the shop and control | `shop_signature` | block |
 | Request from an agent without the key named in the mandate | `agent_signature` | block |
 
 The price cap from the user's words is checked in `agent/loop.ts` (tests in `agent/loop.test.ts`), only for
-amounts written in digits. The attacks on text, quantity, limit and category are tests in `control/firewall.test.ts`; the signature
+amounts written in digits. The attacks on text, quantity, budget and category are tests in `control/firewall.test.ts`; the signature
 attacks are in `control/control.test.ts`. The text rules are a list of known patterns, so new wording can get
 past them; the structural defences (price, category and recipient never come from the model, limits, signatures)
 do not depend on them. Splitting one large purchase into several turns is limited only by the budget.
@@ -244,7 +244,7 @@ do not depend on them. Splitting one large purchase into several turns is limite
 
 - **Out of stock** after payment: the shop calls control, the money is refunded automatically and the agent
   suggests a replacement.
-- **Not delivered or damaged:** the parent reports it from "my orders", with a note and a photo. Control builds a
+- **Not delivered or damaged:** the parent reports it from "my orders" on the profile page, with a note and a photo. Control builds a
   dossier (order, shop's signed checkout, payment receipt, the parent's note and photo, audit log entries) for the
   child to review. The refund starts only with a signature from the child's device (`ge.larium.refund.1`), or the
   child declines. A person judges the photo; there is no automatic image inspection, and delivery is not tracked
@@ -253,6 +253,9 @@ do not depend on them. Splitting one large purchase into several turns is limite
 
 ## Trade-offs and known limitations
 
+- No per-purchase limit: we dropped AP2's `payment.amount_range` so the parent never sees a second number. The child
+  confirms only what goes past the remaining budget or more than 3 pieces of one item; a single expensive item that
+  still fits the budget is bought without asking.
 - The child's signing key lives in one browser. A new device or cleared site data means no key: today the fix is
   a new control database. Next step: register a second device, signed by the first.
 - AP2 parts we skipped: SD-JWT format and selective disclosure (see above).
@@ -315,8 +318,8 @@ npm start      # all services; open http://localhost:3000, register the parent, 
 npm run e2e    # full run with real DeepSeek and TBC sandbox, checks every scenario, exit code 1 on failure
 ```
 
-`npm run e2e` starts all services with temporary databases and goes through: purchase within the limit,
-a mandate without the child's key refused, a closed mandate signed by another key blocked, prescription medicine refused, purchase above the limit (a confirmation
+`npm run e2e` starts all services with temporary databases and goes through: purchase within the budget,
+a mandate without the child's key refused, a closed mandate signed by another key blocked, prescription medicine refused, purchase above the remaining budget (a confirmation
 with a wrong key refused, then confirmed by the child), signed receipt, bank decline, out of stock after
 payment with refund and replacement offer, injection in a product description, delivery too late, status of an
 earlier purchase, a dispute refunded with the child's signature.

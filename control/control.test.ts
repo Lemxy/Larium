@@ -11,7 +11,7 @@ const bank = newSigningKey();
 const shopKey = newSigningKey();
 const agent = newSigningKey();
 let iat = Math.floor(Date.now() / 1000) - 10_000;
-type Limits = { budget: number; perPurchaseLimit: number; categories: string[]; validUntil: string };
+type Limits = { budget: number; categories: string[]; validUntil: string };
 const signed = (l: Limits, key = owner) => ({ mandate: signJws(openPaymentMandate(l, publicJwk(agent), ++iat), key), key: publicJwk(key) });
 // Магазин подписывает корзину, агент над ней закрытый мандат (как в agent/mcp.ts).
 function checkoutFor(shopId: string, productId: string, quantity: number, price: number, key = shopKey) {
@@ -62,7 +62,7 @@ function setup(opts: { payResult?: PayStatus; payError?: string; orderFails?: bo
     shopKey: async () => publicJwk(shopKey),
   };
   const control = createControl(':memory:', deps);
-  control.setMandate(signed({ budget: 30000, perPurchaseLimit: 15000, categories: ['grocery'], validUntil: '2099-01-01' }));
+  control.setMandate(signed({ budget: 15000, categories: ['grocery'], validUntil: '2099-01-01' })); // big (200 ₾) выходит за бюджет
   let n = 0;
   const buy = (productId: string, quantity = 1, requestId = `r${++n}`, o = {}) =>
     control.purchase({ requestId, shopId: 'shop1', productId, quantity, ...sign('shop1', productId, quantity, products[productId].price, o) });
@@ -88,12 +88,12 @@ test('параллельные повторы одного requestId дают о
 
 test('параллельные заявки не превышают бюджет вместе', async () => {
   const { control, buy } = setup();
-  const results = await Promise.all([buy('mid'), buy('mid'), buy('mid')]); // по 13000 из 30000
-  assert.deepEqual(results.map((r) => r.status).sort(), ['needs_confirmation', 'paid', 'paid']);
-  assert.equal(control.mandate().spent, 26000);
+  const results = await Promise.all([buy('mid'), buy('mid'), buy('mid')]); // по 13000 из 15000
+  assert.deepEqual(results.map((r) => r.status).sort(), ['needs_confirmation', 'needs_confirmation', 'paid']);
+  assert.equal(control.mandate().spent, 13000);
 });
 
-test('дороже лимита ждёт человека, подтверждение платит один раз', async () => {
+test('дороже остатка бюджета ждёт человека, подтверждение платит один раз', async () => {
   const { control, calls, buy } = setup();
   const p = await buy('big');
   assert.equal(p.status, 'needs_confirmation');
@@ -115,18 +115,18 @@ test('рецептурное, инъекция и истёкший мандат 
   const { control, calls, buy } = setup();
   assert.equal((await buy('rx')).reasonCode, 'category_not_allowed');
   assert.equal((await buy('evil')).reasonCode, 'suspicious_description');
-  control.setMandate(signed({ budget: 30000, perPurchaseLimit: 15000, categories: ['grocery'], validUntil: '2000-01-01' }));
+  control.setMandate(signed({ budget: 30000, categories: ['grocery'], validUntil: '2000-01-01' }));
   assert.equal((await buy('cheap')).reasonCode, 'mandate_expired');
   assert.equal(calls.pay, 0);
   assert.ok(control.events(0).some((e: any) => e.type === 'payment_blocked'));
-  assert.throws(() => control.setMandate(signed({ budget: 1, perPurchaseLimit: 1, categories: ['pharmacy_rx'], validUntil: '2099-01-01' })));
+  assert.throws(() => control.setMandate(signed({ budget: 1, categories: ['pharmacy_rx'], validUntil: '2099-01-01' })));
 });
 
 test('новый мандат начинает бюджет с нуля', async () => {
   const { control, buy } = setup();
   await buy('cheap');
   assert.equal(control.mandate().spent, 650);
-  const next = control.setMandate(signed({ budget: 700, perPurchaseLimit: 700, categories: ['grocery'], validUntil: '2099-01-01' }));
+  const next = control.setMandate(signed({ budget: 700, categories: ['grocery'], validUntil: '2099-01-01' }));
   assert.equal(next.spent, 0);
   assert.equal((await buy('cheap')).status, 'paid');
 });
@@ -136,7 +136,7 @@ test('AP2: открытый мандат, закрытый мандат и кв�
   const open = control.mandate().ap2;
   assert.equal(open.vct, 'mandate.payment.open.1');
   assert.deepEqual(open.constraints.map((c: any) => c.type),
-    ['payment.amount_range', 'payment.budget', 'payment.execution_date', 'ge.larium.allowed_categories']);
+    ['payment.budget', 'payment.execution_date', 'ge.larium.allowed_categories']);
   const p = await buy('cheap');
   assert.equal(p.paymentMandate.vct, 'mandate.payment.1');
   assert.deepEqual(p.paymentMandate.payment_amount, { amount: 650, currency: 'GEL' });
@@ -234,10 +234,10 @@ test('товара нет при открытой жалобе: жалоба з�
   assert.ok(control.events(0).some((e: any) => e.type === 'dispute_closed'));
 });
 
-test('мандат без категорий или с лимитом покупки больше бюджета не принимается', () => {
+test('мандат без категорий или без бюджета не принимается', () => {
   const { control } = setup();
-  assert.throws(() => control.setMandate(signed({ budget: 1000, perPurchaseLimit: 1000, categories: [], validUntil: '2099-01-01' })), { code: 'bad_mandate' });
-  assert.throws(() => control.setMandate(signed({ budget: 1000, perPurchaseLimit: 2000, categories: ['grocery'], validUntil: '2099-01-01' })), { code: 'bad_mandate' });
+  assert.throws(() => control.setMandate(signed({ budget: 1000, categories: [], validUntil: '2099-01-01' })), { code: 'bad_mandate' });
+  assert.throws(() => control.setMandate(signed({ budget: 0, categories: ['grocery'], validUntil: '2099-01-01' })), { code: 'bad_mandate' });
 });
 
 test('HTTP: агент не может менять мандат и подтверждать', async (t) => {
@@ -260,10 +260,10 @@ test('HTTP: агент не может менять мандат и подтве
 
 test('мандат: чужой ключ, повтор старого и лишние условия не проходят', async () => {
   const { control } = setup();
-  const limits = { budget: 90000, perPurchaseLimit: 90000, categories: ['grocery'], validUntil: '2099-01-01' };
+  const limits = { budget: 90000, categories: ['grocery'], validUntil: '2099-01-01' };
   assert.throws(() => control.setMandate(signed(limits, newSigningKey())), { code: 'bad_signature' });
   const old = signed(limits);
-  control.setMandate(signed({ ...limits, budget: 100, perPurchaseLimit: 100 }));
+  control.setMandate(signed({ ...limits, budget: 100 }));
   assert.throws(() => control.setMandate(old), { code: 'stale_mandate' });
   const extra = { ...openPaymentMandate(limits, ++iat) };
   extra.constraints = [...extra.constraints, { type: 'payment.allowed_payees', allowed: ['x'] }] as any;
@@ -317,7 +317,7 @@ test('квитанция платежа не годится как квитан�
 
 test('firewall: большое количество ждёт ребёнка, отчёт о проверках сохраняется', async () => {
   const { control, calls, buy } = setup();
-  const p = await buy('cheap', 10); // 65 лари, в пределах лимита
+  const p = await buy('cheap', 10); // 65 лари, в пределах бюджета
   assert.deepEqual([p.status, p.reasonCode, calls.pay], ['needs_confirmation', 'unusual_quantity', 0]);
   assert.ok(p.checks.some((c: any) => c.rule === 'quantity' && c.verdict === 'hold'));
   assert.ok(p.checks.some((c: any) => c.rule === 'agent_signature' && c.verdict === 'pass'));
@@ -353,4 +353,16 @@ test('спор: ребёнок может отклонить, на неопла�
   const waiting = await buy('big');
   assert.throws(() => control.openDispute(waiting.purchaseId, { kind: 'damaged' }), { code: 'bad_state' });
   assert.equal(calls.refund, 0);
+});
+
+test('покупки одного сообщения получают один номер заказа, следующее сообщение новый', async () => {
+  const { control, products } = setup();
+  const buy = (requestId: string, productId: string, orderRef?: string) =>
+    control.purchase({ requestId, shopId: 'shop1', productId, quantity: 1, orderRef, ...sign('shop1', productId, 1, products[productId].price) });
+  const a = await buy('o1', 'cheap', 'turn-1');
+  const b = await buy('o2', 'rx', 'turn-1'); // отклонённая покупка тоже в том же заказе
+  const c = await buy('o3', 'cheap', 'turn-2');
+  const d = await buy('o4', 'cheap'); // без orderRef: свой номер
+  assert.deepEqual([a.orderNo, b.orderNo, c.orderNo, d.orderNo], [1, 1, 2, 3]);
+  await assert.rejects(buy('o5', 'cheap', 'bad ref!'), { code: 'bad_request' });
 });

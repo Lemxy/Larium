@@ -3,7 +3,7 @@
 export type Verdict = 'pass' | 'hold' | 'block';
 export type Check = { rule: string; verdict: Verdict; code: string | null };
 
-export const MAX_QUANTITY = 3; // больше трёх одного товара за раз: подтверждает ребёнок, даже если сумма в лимите
+export const MAX_QUANTITY = 3; // больше трёх одного товара за раз: подтверждает ребёнок, даже если сумма в бюджете
 
 // Невидимые символы и управление направлением текста: ими прячут команды от человека.
 const HIDDEN = /[­​-‏‪-‮⁠-⁤⁦-⁩﻿\u{E0000}-\u{E007F}]/gu;
@@ -30,7 +30,7 @@ export function inspectText(text: string) {
 
 type Input = {
   product: { name: string; description: string; category: string; price: number; inStock: boolean; deliveryDate?: string };
-  mandate: { budget: number; spent: number; perPurchaseLimit: number; categories: string[]; validUntil: string } | null;
+  mandate: { budget: number; spent: number; categories: string[]; validUntil: string } | null;
   quantity: number;
   deliverBy: string | null;
   today: string;
@@ -60,7 +60,7 @@ export function firewall({ product, mandate: m, quantity, deliverBy, today, sign
     if (signatureError !== 'bad_checkout') checks.push(block('agent_signature', !!signatureError, signatureError ?? ''));
   }
   checks.push(
-    hold('limit', total > m.perPurchaseLimit || m.spent + total > m.budget, 'over_limit'),
+    hold('budget', m.spent + total > m.budget, 'over_budget'),
     hold('quantity', quantity > MAX_QUANTITY, 'unusual_quantity'),
   );
   return checks;

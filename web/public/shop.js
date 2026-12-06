@@ -32,7 +32,7 @@ function warning(p, qty = 1) {
     return p.category === 'pharmacy_rx' ? 'რეცეპტით გაიცემა. ვერ ვიყიდი.' : 'გადამხდელის სიაში არ არის. ვერ ვიყიდი.';
   }
   const total = p.price * qty;
-  if (total > limits.perPurchaseLimit || total > limits.remaining) return 'ლიმიტზე მეტია. ჯერ გადამხდელს ვკითხავ.';
+  if (total > limits.remaining) return 'ბიუჯეტზე მეტია. ჯერ გადამხდელს ვკითხავ.'; // лимит на одну покупку маме не показываем
   if (qty > MAX_QUANTITY) return 'ბევრი რაოდენობაა. ჯერ გადამხდელს ვკითხავ.';
   return null;
 }

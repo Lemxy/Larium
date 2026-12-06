@@ -75,8 +75,15 @@ function track(stage) {
   return ol;
 }
 
+// Кнопка «где заказ» в чате ведёт сюда с #order-<purchaseId>: заказ раскрыт, товар выделен, шкала заполняется заново.
+const focusId = decodeURIComponent(location.hash.replace(/^#order-/, ''));
+let scrolled = false;
+const open = new Set(); // номера раскрытых заказов, чтобы опрос не сворачивал их обратно
+let first = true;
+
 function row(order) {
-  const li = el('li', 'order');
+  const li = el('li', order.purchaseId === focusId ? 'order-item focus' : 'order-item');
+  li.id = `order-${order.purchaseId}`;
   const name = order.quantity > 1 ? `${order.name} × ${order.quantity}` : order.name;
   li.append(el('b', '', name), el('span', 'order-status', order.dispute === 'open' || order.dispute === 'declined' ? CASE[order.dispute] : STATUS[order.status]));
   if (order.status === 'paid' && order.stage) li.append(track(order.stage));
@@ -95,6 +102,32 @@ function row(order) {
   return li;
 }
 
+// Сводка заказа: самый отстающий этап среди товаров в пути, иначе общий статус.
+function summary(items) {
+  if (items.some((i) => i.dispute === 'open')) return CASE.open;
+  const stages = items.filter((i) => i.status === 'paid' && i.stage).map((i) => STAGES.findIndex(([key]) => key === i.stage));
+  if (stages.length) return STAGES[Math.min(...stages)][1];
+  return items.every((i) => i.status === 'refunded') ? STATUS.refunded : STATUS[items[0].status];
+}
+
+function box(order, index) {
+  const key = String(order.number ?? order.items[0].purchaseId);
+  const details = el('details', 'order');
+  if (first && (index === 0 || order.items.some((i) => i.purchaseId === focusId))) open.add(key);
+  details.open = open.has(key);
+  details.addEventListener('toggle', () => (details.open ? open.add(key) : open.delete(key)));
+  const head = el('summary');
+  head.append(
+    el('b', 'order-no', order.number ? `შეკვეთა №${order.number}` : 'შეკვეთა'),
+    el('span', 'order-count', `${order.items.length} ნივთი`),
+    el('span', 'order-status', summary(order.items)),
+  );
+  const items = el('ul', 'order-items');
+  items.append(...order.items.map(row));
+  details.append(head, items);
+  return details;
+}
+
 async function load() {
   try {
     const res = await fetch('/api/orders');
@@ -105,8 +138,15 @@ async function load() {
     // Пока мама заполняет жалобу, список не перерисовываем.
     if (key === shown || list.querySelector('.problem')) return;
     shown = key;
-    list.replaceChildren(...orders.map(row));
+    list.replaceChildren(...orders.map((order, i) => {
+      const li = el('li');
+      li.append(box(order, i));
+      return li;
+    }));
+    first = false;
     document.getElementById('orders-empty').hidden = orders.length > 0;
+    if (!scrolled) list.querySelector('.focus')?.scrollIntoView({ block: 'center' });
+    scrolled = true;
   } catch {}
 }
 

@@ -143,21 +143,30 @@ export function createWeb({ agentUrl, controlUrl, shopsUrl, ownerToken, dbPath }
       if (req.method === 'GET' && path === '/api/limits') {
         const m = await fromControl('/mandate');
         if (!m) return void json(200, { mandate: false });
-        return void json(200, { mandate: true, budget: m.budget, perPurchaseLimit: m.perPurchaseLimit, remaining: Math.max(0, m.budget - m.spent), categories: m.categories, validUntil: m.validUntil });
+        return void json(200, { mandate: true, budget: m.budget, remaining: Math.max(0, m.budget - m.spent), categories: m.categories, validUntil: m.validUntil });
       }
 
-      // Заказы мамы: только название, количество, статус и этап доставки, без сумм, подписей и журнала.
+      // Заказы мамы: номер и товары (название, количество, статус, этап доставки), без сумм, подписей и журнала.
+      // Покупки одного сообщения control держит под одним orderNo; показываем последние 6 заказов.
       if (req.method === 'GET' && path === '/api/orders') {
-        const paid = ((await fromControl('/purchases')).purchases ?? []).filter((p: any) => ['paid', 'refunding', 'refunded'].includes(p.status))
-          .slice(-6).reverse();
+        const paid = ((await fromControl('/purchases')).purchases ?? []).filter((p: any) => ['paid', 'refunding', 'refunded'].includes(p.status));
+        const groups = new Map<string, any[]>();
+        for (const p of paid.reverse()) {
+          const key = p.orderNo == null ? `p:${p.purchaseId}` : String(p.orderNo);
+          if (!groups.has(key) && groups.size >= 6) continue;
+          (groups.get(key) ?? groups.set(key, []).get(key)!).unshift(p);
+        }
         // Этап знает только магазин; если он не ответил, заказ показываем без шкалы.
         const stageOf = async (p: any) => {
           if (p.status !== 'paid') return null;
           const r = await fetch(`${shopsUrl}/orders/${encodeURIComponent(p.purchaseId)}`, { signal: AbortSignal.timeout(5_000), redirect: 'error' }).catch(() => null);
           return r?.ok ? ((await r.json()).stage ?? null) : null;
         };
-        const orders = await Promise.all(paid.map(async (p: any) => ({
-          purchaseId: p.purchaseId, name: p.product.name, quantity: p.quantity, status: p.status, dispute: p.dispute?.status ?? null, stage: await stageOf(p),
+        const orders = await Promise.all([...groups.values()].map(async (items) => ({
+          number: items[0].orderNo ?? null,
+          items: await Promise.all(items.map(async (p: any) => ({
+            purchaseId: p.purchaseId, name: p.product.name, quantity: p.quantity, status: p.status, dispute: p.dispute?.status ?? null, stage: await stageOf(p),
+          }))),
         })));
         return void json(200, { orders });
       }

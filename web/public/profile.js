@@ -25,5 +25,25 @@ $('logout').addEventListener('click', async () => {
   toLogin();
 });
 
+// Только маме: её заказы с этапами доставки и правила, которые задал ребёнок (без истории трат).
+const gel = (tetri) => `${(tetri / 100).toFixed(2)} ₾`;
+const CATS = { grocery: 'სურსათი', pharmacy_otc: 'აფთიაქი, ურეცეპტო', household: 'საყოფაცხოვრებო', other: 'სხვა' };
+async function loadRules() {
+  const res = await fetch('/api/limits').catch(() => null);
+  if (!res?.ok) return;
+  const m = await res.json();
+  $('rules').hidden = !m.mandate;
+  if (!m.mandate) return;
+  $('r-left').textContent = gel(m.remaining);
+  $('r-cats').textContent = m.categories.map((c) => CATS[c] ?? c).join('; ');
+  $('r-until').textContent = m.validUntil.split('-').reverse().join('.');
+}
+
 load();
 setInterval(load, 5000); // родитель видит, что ребёнок подключился
+if (role === 'parent') {
+  $('orders-box').hidden = false;
+  import('./orders.js');
+  loadRules();
+  setInterval(loadRules, 10000);
+}

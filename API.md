@@ -93,9 +93,10 @@ MCP-сервер с инструментами `search_products`, `request_purch
 `POST /api/login` `{"login", "password"}` -> `{"role"}`, ошибка `wrong_password`. `POST /api/logout` `{"role"}`.
 `GET /api/me/parent` -> `{"login", "code", "child"}`, `GET /api/me/child` -> `{"login", "parent"}`.
 Cookie `sid_parent` и `sid_child` (HttpOnly, SameSite=Strict). Страницы `/`, `/profile` (родитель) и `/child`, `/child/profile` (ребёнок) без своей cookie ведут на `/login`.
-Только родитель: `/api/chat`, `/api/chat/{sessionId}/messages`, `GET /api/orders` (последние 6 оплаченных: `purchaseId`,
-название, количество, статус, статус жалобы `dispute` или `null`, этап доставки `stage` из `shops` или `null`), `POST /api/orders/{id}/problem` (жалоба), `GET /api/products?q=` (каталог `shops`) и `GET /api/limits` ->
-`{"mandate": true, "budget", "perPurchaseLimit", "remaining", "categories", "validUntil"}` или `{"mandate": false}`: только лимиты из мандата, без покупок и подписей.
+Только родитель: `/api/chat`, `/api/chat/{sessionId}/messages`, `GET /api/orders` (последние 6 заказов
+`{"number", "items": [...]}`, в товаре `purchaseId`, название, количество, статус, статус жалобы `dispute` или `null`,
+этап доставки `stage` из `shops` или `null`; без сумм), `POST /api/orders/{id}/problem` (жалоба), `GET /api/products?q=` (каталог `shops`) и `GET /api/limits` ->
+`{"mandate": true, "budget", "remaining", "categories", "validUntil"}` или `{"mandate": false}`: только бюджет и категории из мандата, без покупок и подписей.
 Только ребёнок: `/api/mandate`, `/api/purchases`, `/api/purchases/{id}/confirm|reject|dossier|refund|dispute-decline`,
 `/api/events`, `GET /api/agent-key` (ключ агента для `cnf`).
 Сайт ходит в `shops` по `SHOPS_URL`. Запросы кроме GET только с `content-type: application/json`.
@@ -105,7 +106,7 @@ Cookie `sid_parent` и `sid_child` (HttpOnly, SameSite=Strict). Страницы
 `GET /mandate` (`OWNER_TOKEN` или `AGENT_TOKEN`), `PUT /mandate` (только `OWNER_TOKEN`)
 
 ```json
-{"budget": 30000, "perPurchaseLimit": 15000,
+{"budget": 30000,
  "categories": ["grocery", "pharmacy_otc", "household"], "validUntil": "2026-12-31",
  "spent": 650, "ap2": {"vct": "mandate.payment.open.1", "constraints": [], "iat": 0}}
 ```
@@ -114,34 +115,37 @@ Cookie `sid_parent` и `sid_child` (HttpOnly, SameSite=Strict). Страницы
 с четырьмя ограничениями и `cnf.jwk`, ключом агента из `GET agent/key`), подписанный ES256 ключом ребёнка. `key` (публичный, EC P-256) нужен только в первый раз:
 он регистрируется и дальше не меняется. `iat` нового мандата больше, чем у действующего. Новый мандат: `spent` с нуля.
 `GET` отвечает четырьмя полями выше, а также `spent`, `ap2` (документ), `signature` (JWS), `ownerKey` и `agentKey`.
-Нужна хотя бы одна категория, `perPurchaseLimit` не больше `budget`.
+Нужны `budget` и хотя бы одна категория. Лимита на одну покупку нет.
 Ошибки: `bad_key`, `bad_signature` (403), `bad_mandate`, `stale_mandate` (409).
 
 `POST /purchases` (агент)
 
 ```json
 {"requestId": "uuid", "shopId": "shop1", "productId": "p42", "quantity": 1, "reason": "почему выбран",
- "deliverBy": "2026-12-11", "checkout_jwt": "<JWS магазина>", "payment_mandate": "<JWS агента>"}
+ "deliverBy": "2026-12-11", "checkout_jwt": "<JWS магазина>", "payment_mandate": "<JWS агента>", "orderRef": "turn-id"}
 ```
+
+`orderRef` необязателен: его ставит код агента (id хода чата), не модель. Покупки с одним `orderRef` получают один
+`orderNo`, так мама видит их одним заказом с номером.
 
 Ответ и `GET /purchases/{id}`:
 
 ```json
 {"purchaseId": "...", "status": "needs_confirmation", "total": 650,
- "reasonCode": "over_limit", "product": {}}
+ "reasonCode": "over_budget", "product": {}}
 ```
 
 `deliverBy` необязателен. `checkout_jwt` (действует 1 час) берёт у магазина MCP-сервер агента (`POST shops/checkout`),
 `payment_mandate` это закрытый мандат `mandate.payment.1` с `transaction_id = sha256(checkout_jwt)`, подписанный ключом
 агента из `cnf`. Неверная подпись: `rejected` с `bad_checkout` или `bad_payment_mandate`, событие `payment_blocked`.
-Покупка также содержит `shopId`, `productId`, `quantity`, `reason`, `deliverBy`, `checkout`, `paymentMandate`,
+Покупка также содержит `orderRef`, `orderNo`, `shopId`, `productId`, `quantity`, `reason`, `deliverBy`, `checkout`, `paymentMandate`,
 `paymentMandateJws`, `paymentReceipt`, `refundReceipt`, `confirmation` (подписи или `null`). `GET /purchases` отвечает `{"purchases": [...]}`.
 
 Повтор с тем же `requestId` возвращает ту же покупку.
 
 | `status` | Значение |
 |---|---|
-| `needs_confirmation` | ждём ребёнка: `over_limit` (дороже лимита или остатка) или `unusual_quantity` (больше 3 штук) |
+| `needs_confirmation` | ждём ребёнка: `over_budget` (дороже остатка бюджета) или `unusual_quantity` (больше 3 штук) |
 | `rejected` | причина в `reasonCode`: `no_mandate`, `mandate_expired`, `hidden_text`, `suspicious_description`, `category_not_allowed`, `out_of_stock`, `delivery_too_late`, `bad_checkout`, `bad_payment_mandate`; при подтверждении ещё `product_changed`, `checkout_expired`, `owner_rejected` |
 | `paying` | платёж отправлен |
 | `paid` | оплачено, заказ принят |
@@ -224,12 +228,12 @@ Cookie `sid_parent` и `sid_child` (HttpOnly, SameSite=Strict). Страницы
 ## AP2
 
 Мандаты сделаны в духе AP2 v0.2 (`control/ap2.ts`): открытый `mandate.payment.open.1`
-с ограничениями `payment.amount_range`, `payment.budget`, `payment.execution_date` и своим
+с ограничениями `payment.budget`, `payment.execution_date` и своим
 `ge.larium.allowed_categories`; на каждый платёж закрытый `mandate.payment.1` и квитанция.
 Цепочка ES256 (`control/jws.ts`): ребёнок подписывает открытый мандат с ключом агента в `cnf`, магазин подписывает
 `checkout_jwt`, агент подписывает закрытый мандат над ним, payment подписывает квитанции платежа и возврата.
 Это **не полное соответствие**: формат не SD-JWT VC, выборочного раскрытия нет.
-Подтверждение человеком при превышении лимита это наш шаг, AP2 его не описывает.
+Подтверждение человеком при превышении бюджета это наш шаг, AP2 его не описывает.
 
 ## Запуск
 

@@ -5,11 +5,11 @@
 //   агент своим ключом подписывает закрытый мандат с transaction_id = sha256(checkout_jwt);
 //   payment подписывает квитанции платежа и возврата.
 // НЕ полный AP2: нет SD-JWT (выборочное раскрытие), мандаты в JSON, а не в формате SD-JWT VC.
-// Подтверждение человеком при превышении лимита AP2 не описывает, это наш шаг (ge.larium.confirmation.1).
+// Подтверждение человеком при превышении бюджета AP2 не описывает, это наш шаг (ge.larium.confirmation.1).
 import { createHash } from 'node:crypto';
 import { asPublicJwk, decodeJws, verifyJws, type PublicJwk } from './jws.ts';
 
-type Limits = { budget: number; perPurchaseLimit: number; categories: string[]; validUntil: string };
+type Limits = { budget: number; categories: string[]; validUntil: string };
 const CURRENCY = 'GEL';
 export const hash = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('base64url');
 const now = () => Math.floor(Date.now() / 1000);
@@ -18,7 +18,6 @@ export const openPaymentMandate = (l: Limits, agentKey: PublicJwk, iat = now()) 
   vct: 'mandate.payment.open.1',
   cnf: { jwk: agentKey }, // закрытые мандаты по этому открытому подписывает только этот агент
   constraints: [
-    { type: 'payment.amount_range', currency: CURRENCY, max: l.perPurchaseLimit },
     { type: 'payment.budget', currency: CURRENCY, max: l.budget },
     { type: 'payment.execution_date', not_after: l.validUntil },
     { type: 'ge.larium.allowed_categories', allowed: l.categories }, // своё ограничение, в AP2 категорий нет
@@ -31,7 +30,6 @@ export function readMandate(document: any): Limits {
   const get = (type: string) => document.constraints.find((c: any) => c.type === type);
   return {
     budget: get('payment.budget').max,
-    perPurchaseLimit: get('payment.amount_range').max,
     categories: get('ge.larium.allowed_categories').allowed,
     validUntil: get('payment.execution_date').not_after,
   };
@@ -49,9 +47,9 @@ export const closedPaymentMandate = (checkoutJwt: string, checkout: any) => ({
   iat: now(),
 });
 
-const TYPES = ['payment.amount_range', 'payment.budget', 'payment.execution_date', 'ge.larium.allowed_categories'];
+const TYPES = ['payment.budget', 'payment.execution_date', 'ge.larium.allowed_categories'];
 
-// Открытый мандат от ребёнка: ровно наши четыре ограничения, иначе часть его условий мы бы молча не проверяли.
+// Открытый мандат от ребёнка: ровно наши три ограничения, иначе часть его условий мы бы молча не проверяли.
 export function parseOpenMandate(document: any): Limits | null {
   if (document?.vct !== 'mandate.payment.open.1' || !asPublicJwk(document.cnf?.jwk)
     || !Number.isSafeInteger(document.iat) || !Array.isArray(document.constraints)

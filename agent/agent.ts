@@ -153,6 +153,7 @@ async function watchTopups() {
       const again = JSON.parse(await callTool('request_purchase', {
         requestId: createHash('sha256').update(`${reference}:${p.shopId}:${p.productId}`).digest('hex').slice(0, 40),
         shopId: p.shopId, productId: p.productId, quantity: p.quantity, reason: p.reason ?? '', deliverBy: p.deliverBy ?? null,
+        orderRef: p.orderRef ?? undefined,
       }));
       if (!again.purchaseId) { say(s, 'agent', `${p.product.name}: ვერ ვიყიდე. ${CHECK_ORDERS}`); continue; }
       watched.set(again.purchaseId, { sessionId: w.sessionId, status: again.status });

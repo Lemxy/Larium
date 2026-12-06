@@ -54,7 +54,7 @@ export function createControl(dbPath: string, deps: Deps) {
       createdAt TEXT NOT NULL, approval TEXT);
   `);
   // shortcut: миграций нет; колонки подписей добавляем к старой базе так, ошибка значит «уже есть».
-  for (const column of ['receipt TEXT', 'confirmation TEXT', 'checkout TEXT', 'paymentMandateJws TEXT', 'refundReceipt TEXT', 'checks TEXT']) {
+  for (const column of ['receipt TEXT', 'confirmation TEXT', 'checkout TEXT', 'paymentMandateJws TEXT', 'refundReceipt TEXT', 'checks TEXT', 'orderRef TEXT', 'orderNo INTEGER']) {
     try { db.exec(`ALTER TABLE purchases ADD COLUMN ${column}`); } catch {}
   }
 
@@ -68,7 +68,7 @@ export function createControl(dbPath: string, deps: Deps) {
   const summary = (d: any) => d ? { kind: d.kind, note: d.note, status: d.status, createdAt: d.createdAt, hasPhoto: !!d.photo } : null;
   const view = (r: any) => ({
     dispute: summary(disputeRow(r.purchaseId)),
-    purchaseId: r.purchaseId, status: r.status, total: r.total, reasonCode: r.reasonCode, shopId: r.shopId,
+    purchaseId: r.purchaseId, orderRef: r.orderRef ?? null, orderNo: r.orderNo ?? null, status: r.status, total: r.total, reasonCode: r.reasonCode, shopId: r.shopId,
     productId: r.productId, quantity: r.quantity, reason: r.reason, deliverBy: r.deliverBy, product: JSON.parse(r.product),
     checkout: decoded(r.checkout),
     paymentMandate: r.paymentMandate ? JSON.parse(r.paymentMandate) : null,
@@ -121,12 +121,12 @@ export function createControl(dbPath: string, deps: Deps) {
     const document = verifyJws(body?.mandate, key);
     if (!document) throw new ApiError(403, 'bad_signature', 'Мандат не подписан ключом ребёнка');
     const limits = (() => { try { return parseOpenMandate(document); } catch { return null; } })();
-    const { budget, perPurchaseLimit, categories, validUntil } = limits ?? ({} as any);
+    const { budget, categories, validUntil } = limits ?? ({} as any);
     // Дату в прошлом не запрещаем: такой мандат просто ничего не разрешает (так проверяется истёкший мандат).
-    if (!isMoney(budget) || !isMoney(perPurchaseLimit) || perPurchaseLimit > budget || !Array.isArray(categories)
+    if (!isMoney(budget) || !Array.isArray(categories)
       || !categories.length || !categories.every((c: unknown) => typeof c === 'string' && CATEGORIES.includes(c))
       || typeof validUntil !== 'string' || !DATE.test(validUntil)) {
-      throw new ApiError(400, 'bad_mandate', 'Нужны budget, perPurchaseLimit не больше budget (целые тетри), хотя бы одна категория, validUntil (ГГГГ-ММ-ДД)');
+      throw new ApiError(400, 'bad_mandate', 'Нужны budget (целые тетри), хотя бы одна категория, validUntil (ГГГГ-ММ-ДД)');
     }
     // Старый подписанный мандат нельзя прислать повторно: это сбросило бы потраченное.
     const previous: any = stored();
@@ -209,11 +209,12 @@ export function createControl(dbPath: string, deps: Deps) {
   }
 
   async function purchase(body: any) {
-    const { requestId, shopId, productId, quantity, reason = '', deliverBy = null, checkout_jwt = null, payment_mandate = null } = body ?? {};
+    const { requestId, shopId, productId, quantity, reason = '', deliverBy = null, checkout_jwt = null, payment_mandate = null, orderRef = null } = body ?? {};
     if (![requestId, shopId, productId].every((v) => typeof v === 'string' && ID.test(v))
       || !Number.isInteger(quantity) || quantity < 1 || quantity > 100 || typeof reason !== 'string'
       || ![checkout_jwt, payment_mandate].every((v) => v === null || (typeof v === 'string' && v.length < 8192))
-      || (deliverBy !== null && !(typeof deliverBy === 'string' && DATE.test(deliverBy)))) {
+      || (deliverBy !== null && !(typeof deliverBy === 'string' && DATE.test(deliverBy)))
+      || (orderRef !== null && !(typeof orderRef === 'string' && ID.test(orderRef)))) {
       throw new ApiError(400, 'bad_request', 'Нужны requestId, shopId, productId, quantity (1-100)');
     }
     const existing = () => {
@@ -249,15 +250,19 @@ export function createControl(dbPath: string, deps: Deps) {
       }) : undefined,
     });
     const failed = checks.find((c) => c.verdict === 'block') ?? checks.find((c) => c.verdict === 'hold');
+    // Номер заказа для мамы: покупки одного сообщения (orderRef от агента) идут под одним номером.
+    const sameOrder: any = orderRef && db.prepare('SELECT orderNo FROM purchases WHERE orderRef = ? AND orderNo IS NOT NULL LIMIT 1').get(orderRef);
+    const orderNo = sameOrder?.orderNo ?? (db.prepare('SELECT COALESCE(MAX(orderNo), 0) + 1 AS n FROM purchases').get() as any).n;
     const reasonCode = failed?.code ?? null;
     if (failed) status = failed.verdict === 'block' ? 'rejected' : 'needs_confirmation';
     db.prepare(`INSERT INTO purchases
       (purchaseId, requestId, shopId, productId, quantity, reason, status, total, reasonCode, product, mandateId, deliverBy,
-       checkout, paymentMandate, paymentMandateJws, checks)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+       checkout, paymentMandate, paymentMandateJws, checks, orderRef, orderNo)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
       .run(purchaseId, requestId, shopId, productId, quantity, reason.slice(0, 500), status, total, reasonCode,
         JSON.stringify(product), stored()?.id ?? null, deliverBy, checkout_jwt,
-        payment_mandate && JSON.stringify({ ...decoded(payment_mandate), jws: undefined }), payment_mandate, JSON.stringify(checks));
+        payment_mandate && JSON.stringify({ ...decoded(payment_mandate), jws: undefined }), payment_mandate, JSON.stringify(checks),
+        orderRef, orderNo);
     const blocked = ['hidden_text', 'suspicious_description', 'bad_checkout', 'bad_payment_mandate'].includes(reasonCode as string);
     log(blocked ? 'payment_blocked' : status, purchaseId, `${product.name}, ${total} тетри${reasonCode ? `, ${reasonCode}` : ''}`);
     if (status === 'paying') await execute(purchaseId);

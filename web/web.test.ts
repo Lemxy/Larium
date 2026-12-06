@@ -15,13 +15,15 @@ async function setup() {
   const upstream = createServer((req, res) => {
     seen.push({ url: req.url!, method: req.method!, auth: req.headers.authorization });
     const body = req.url === '/mandate'
-      ? { budget: 30000, spent: 5000, perPurchaseLimit: 5000, categories: ['grocery'], validUntil: '2026-12-31', signature: 'jws', ownerKey: {} }
+      ? { budget: 30000, spent: 5000, categories: ['grocery'], validUntil: '2026-12-31', signature: 'jws', ownerKey: {} }
       : req.url === '/topups'
         ? { topups: [{ reference: 'Ref1', amount: 2700, usdc: 10_000_000, status: 'pending', url: 'solana:Abc?amount=10&reference=Ref1' }, { reference: 'Ref0', status: 'credited', url: 'solana:x', signature: 'Sig0' }] }
         : req.url === '/purchases'
           ? { purchases: [
-            { purchaseId: 'p-2', status: 'paid', quantity: 2, total: 900, product: { name: 'რძე' }, dispute: null },
-            { purchaseId: 'p-3', status: 'rejected', quantity: 1, total: 22000, product: { name: 'ყურსასმენი' }, dispute: null },
+            { purchaseId: 'p-1', orderNo: 4, status: 'refunded', quantity: 1, total: 520, product: { name: 'ბრინჯი' }, dispute: null },
+            { purchaseId: 'p-2', orderNo: 5, status: 'paid', quantity: 2, total: 900, product: { name: 'რძე' }, dispute: null },
+            { purchaseId: 'p-3', orderNo: 5, status: 'rejected', quantity: 1, total: 22000, product: { name: 'ყურსასმენი' }, dispute: null },
+            { purchaseId: 'p-4', orderNo: 5, status: 'paid', quantity: 1, total: 590, product: { name: 'წიწიბურა' }, dispute: null },
           ] }
           : req.url === '/orders/p-2' ? { orderId: 'o-p-2', stage: 'packed' } : { ok: true };
     res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(body));
@@ -126,7 +128,7 @@ test('витрина мамы: каталог и только лимиты из 
     const init = { headers: { cookie: (await family()).parent } };
     assert.equal((await call('/api/products?q=x', init)).status, 200);
     assert.deepEqual(await (await call('/api/limits', init)).json(),
-      { mandate: true, budget: 30000, perPurchaseLimit: 5000, remaining: 25000, categories: ['grocery'], validUntil: '2026-12-31' });
+      { mandate: true, budget: 30000, remaining: 25000, categories: ['grocery'], validUntil: '2026-12-31' });
     assert.deepEqual(seen.map((s) => [s.method, s.url, s.auth]), [['GET', '/products?q=x', undefined], ['GET', '/mandate', 'Bearer owner-secret']]);
   } finally { close(); }
 });
@@ -142,7 +144,11 @@ test('жалобу открывает мама, но досье и возвра�
     assert.equal((await call('/api/purchases/p-1/refund', json('POST', {}, parent))).status, 401);
     assert.deepEqual(seen.map((s) => [s.method, s.url]), [['POST', '/purchases/p-1/dispute']]);
     assert.deepEqual(await (await call('/api/orders', { headers: { cookie: parent } })).json(), { orders: [
-      { purchaseId: 'p-2', name: 'რძე', quantity: 2, status: 'paid', dispute: null, stage: 'packed' },
+      { number: 5, items: [
+        { purchaseId: 'p-2', name: 'რძე', quantity: 2, status: 'paid', dispute: null, stage: 'packed' },
+        { purchaseId: 'p-4', name: 'წიწიბურა', quantity: 1, status: 'paid', dispute: null, stage: null },
+      ] },
+      { number: 4, items: [{ purchaseId: 'p-1', name: 'ბრინჯი', quantity: 1, status: 'refunded', dispute: null, stage: null }] },
     ] });
   } finally { close(); }
 });

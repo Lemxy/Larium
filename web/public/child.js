@@ -8,7 +8,7 @@ const STATUS = {
 };
 const REASON = {
   dispute: 'საჩივარი',
-  over_limit: 'ლიმიტზე მეტია', category_not_allowed: 'კატეგორია არ არის ნებადართული',
+  over_budget: 'ბიუჯეტზე მეტია', category_not_allowed: 'კატეგორია არ არის ნებადართული',
   hidden_text: 'დამალული ტექსტი აღწერაში', unusual_quantity: 'ბევრი რაოდენობა', suspicious_description: 'საეჭვო ტექსტი აღწერაში', mandate_expired: 'მანდატის ვადა ამოიწურა', no_mandate: 'მანდატი არ არის',
   out_of_stock: 'მარაგში აღარ არის', order_failed: 'მაღაზიამ შეკვეთა ვერ მიიღო', product_changed: 'ფასი შეიცვალა', owner_rejected: 'თქვენ უარი თქვით',
   delivery_too_late: 'ვადაში ვერ მოიტანენ', declined: 'ბანკმა უარყო', insufficient_funds: 'ბალანსი არ კმარა',
@@ -80,13 +80,12 @@ async function signJws(payload) {
   return `${input}.${b64u(sig)}`;
 }
 const now = () => Math.floor(Date.now() / 1000);
-// Тот же документ, что строит control/ap2.ts: открытый мандат AP2 с нашими четырьмя ограничениями.
+// Тот же документ, что строит control/ap2.ts: открытый мандат AP2 с нашими тремя ограничениями.
 // В cnf ключ агента: закрытые мандаты по этому мандату примут только с его подписью.
 const openMandate = (l, agentKey) => ({
   vct: 'mandate.payment.open.1',
   cnf: { jwk: agentKey },
   constraints: [
-    { type: 'payment.amount_range', currency: 'GEL', max: l.perPurchaseLimit },
     { type: 'payment.budget', currency: 'GEL', max: l.budget },
     { type: 'payment.execution_date', not_after: l.validUntil },
     { type: 'ge.larium.allowed_categories', allowed: l.categories },
@@ -117,7 +116,6 @@ function renderMandate(m) {
   if (formTouched) return;
   const f = $('mandate-form');
   f.budget.value = gel(m.budget);
-  f.perPurchaseLimit.value = gel(m.perPurchaseLimit);
   f.validUntil.value = m.validUntil;
   for (const c of f.querySelectorAll('[name=categories]')) c.checked = m.categories.includes(c.value);
 }
@@ -125,7 +123,7 @@ function renderMandate(m) {
 const RULE = {
   mandate: 'მანდატი დაყენებულია', mandate_date: 'მანდატის ვადა', hidden_text: 'დამალული სიმბოლოები',
   injection: 'ბრძანება პროდუქტის ტექსტში', category: 'ნებადართული კატეგორია', stock: 'მარაგი', delivery: 'მიტანის ვადა',
-  shop_signature: 'მაღაზიის ხელმოწერა', agent_signature: 'აგენტის ხელმოწერა', limit: 'ლიმიტი და ბიუჯეტი', quantity: 'რაოდენობა',
+  shop_signature: 'მაღაზიის ხელმოწერა', agent_signature: 'აგენტის ხელმოწერა', budget: 'ბიუჯეტი', quantity: 'რაოდენობა',
 };
 const VERDICT = { pass: 'გავლილია', hold: 'საჭიროა გადამხდელი', block: 'დაბლოკილია' };
 const opened = new Set(); // какие отчёты firewall раскрыты, чтобы перерисовка их не закрывала
@@ -216,7 +214,7 @@ function renderPurchases(list) {
     const li = el('li', undefined, 'stamp');
     const head = el('p', undefined, 'stamp-head');
     head.append(el('strong', p.quantity > 1 ? `${p.product.name} × ${p.quantity}` : p.product.name), el('span', ` ${gel(p.total)} ₾`, 'stamp-sum'));
-    const flag = el('span', p.reasonCode === 'unusual_quantity' ? 'ბევრი რაოდენობა' : 'ლიმიტზე მეტი', 'stamp-flag');
+    const flag = el('span', p.reasonCode === 'unusual_quantity' ? 'ბევრი რაოდენობა' : 'ბიუჯეტზე მეტი', 'stamp-flag');
     const why = el('p', `${p.product.shopName ?? p.shopId}. აგენტის მიზეზი: ${p.reason || 'არ არის'}`, 'stamp-why');
     const yes = el('button', 'გადახდა', 'btn-confirm');
     const no = el('button', 'უარი', 'btn-reject');
@@ -320,11 +318,10 @@ $('mandate-form').addEventListener('submit', async (e) => {
   const tetri = (v) => Math.round(Number(v) * 100);
   try {
     const limits = {
-      budget: tetri(f.budget.value), perPurchaseLimit: tetri(f.perPurchaseLimit.value), validUntil: f.validUntil.value,
+      budget: tetri(f.budget.value), validUntil: f.validUntil.value,
       categories: [...f.querySelectorAll('[name=categories]:checked')].map((c) => c.value),
     };
     if (!limits.categories.length) return void ($('mandate-msg').textContent = 'აირჩიეთ ერთი კატეგორია მაინც.');
-    if (limits.perPurchaseLimit > limits.budget) return void ($('mandate-msg').textContent = 'ერთი შესყიდვის ლიმიტი ბიუჯეტზე მეტი ვერ იქნება.');
     const { jwk } = await api('/agent-key');
     renderMandate(await api('/mandate', 'PUT', { mandate: await signJws(openMandate(limits, jwk)), key: await publicJwk() }));
     formTouched = false;
